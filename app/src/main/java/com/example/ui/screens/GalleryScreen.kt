@@ -2,7 +2,11 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
@@ -83,7 +87,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
+import coil.size.Size as CoilSize
 import com.example.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.max
+import kotlin.math.roundToInt
 import com.example.location.CoordinateFormatter
 import com.example.model.CapturedPhoto
 import com.example.model.CoordinateFormat
@@ -430,6 +442,42 @@ private fun ZoomablePhotoView(
         )
     }
 
+    val context = LocalContext.current
+    var decodeTarget by remember(imageUri) { mutableStateOf<CoilSize?>(null) }
+
+    LaunchedEffect(imageUri) {
+        decodeTarget = withContext(Dispatchers.IO) {
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(imageUri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, opts)
+                }
+                val longest = max(opts.outWidth, opts.outHeight)
+                val maxEdge = 4096
+                if (longest <= 0 || longest <= maxEdge) {
+                    CoilSize.ORIGINAL
+                } else {
+                    val ratio = maxEdge.toFloat() / longest.toFloat()
+                    CoilSize(
+                        width = (opts.outWidth * ratio).roundToInt().coerceAtLeast(1),
+                        height = (opts.outHeight * ratio).roundToInt().coerceAtLeast(1),
+                    )
+                }
+            }.getOrDefault(CoilSize(4096, 4096))
+        }
+    }
+
+    val imageRequest = remember(imageUri, decodeTarget) {
+        ImageRequest.Builder(context)
+            .data(imageUri)
+            .size(decodeTarget ?: CoilSize(4096, 4096))
+            .scale(Scale.FIT)
+            .precision(Precision.EXACT)
+            .allowRgb565(false)
+            .crossfade(false)
+            .build()
+    }
+
     Box(
         modifier = modifier
             .clipToBounds()
@@ -463,7 +511,7 @@ private fun ZoomablePhotoView(
         contentAlignment = Alignment.Center,
     ) {
         AsyncImage(
-            model = imageUri,
+            model = imageRequest,
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
             modifier = Modifier
@@ -525,7 +573,7 @@ private fun GalleryVideoGridTile(item: CapturedPhoto) {
 
     LaunchedEffect(item.uri) {
         if (thumb == null) {
-            thumb = VideoThumbnailFetcher.loadThumbnail(context, item.uri, 320)
+            thumb = VideoThumbnailFetcher.loadThumbnail(context, item.uri, 480)
         }
     }
 
@@ -608,21 +656,31 @@ private fun InlineVideoPlayerView(
     ) {
         AndroidView(
             factory = { ctx ->
-                VideoView(ctx).apply {
-                    val controller = MediaController(ctx)
-                    controller.setAnchorView(this)
-                    setMediaController(controller)
-                    setVideoURI(videoUri)
-                    setOnPreparedListener { mp ->
-                        mp.isLooping = false
-                        start()
+                FrameLayout(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    val videoView = VideoView(ctx).apply {
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            Gravity.CENTER,
+                        )
+                        val controller = MediaController(ctx)
+                        controller.setAnchorView(this)
+                        setMediaController(controller)
+                        setVideoURI(videoUri)
+                        setOnPreparedListener { mp ->
+                            mp.isLooping = false
+                            start()
+                        }
+                        videoViewRef = this
                     }
-                    videoViewRef = this
+                    addView(videoView)
                 }
             },
-            update = { view ->
-                videoViewRef = view
-            },
+            update = { _ -> },
             modifier = Modifier.fillMaxSize(),
         )
     }

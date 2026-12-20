@@ -47,7 +47,7 @@ class PhotoOverlayProcessor(
                 return@withContext Result.failure(IllegalStateException("Captured image file is empty"))
             }
 
-            val oriented = decodeOrientedSampledBitmap(sourceJpegFile, maxDimension = 3072)
+            val oriented = decodeHighResWithFallback(sourceJpegFile)
                 ?: return@withContext Result.failure(IllegalStateException("Unable to decode captured JPEG"))
 
             val targetAspect = when (overlayConfig.aspectRatio) {
@@ -91,7 +91,7 @@ class PhotoOverlayProcessor(
             )
 
             FileOutputStream(stampedTemp).use { out ->
-                workingBitmap.compress(Bitmap.CompressFormat.JPEG, 94, out)
+                workingBitmap.compress(Bitmap.CompressFormat.JPEG, 98, out)
             }
             workingBitmap.recycle()
 
@@ -136,6 +136,19 @@ class PhotoOverlayProcessor(
             stampedTemp.delete()
             sourceJpegFile.delete()
         }
+    }
+
+    private fun decodeHighResWithFallback(file: File): Bitmap? {
+        val targets = intArrayOf(4608, 4096, 3072, 2048)
+        for (targetMax in targets) {
+            try {
+                val decoded = decodeOrientedSampledBitmap(file, maxDimension = targetMax)
+                if (decoded != null) return decoded
+            } catch (_: OutOfMemoryError) {
+                System.gc()
+            }
+        }
+        return null
     }
 
     private fun decodeOrientedSampledBitmap(file: File, maxDimension: Int): Bitmap? {

@@ -219,12 +219,11 @@ class GeotagOverlayRenderer {
         }
 
         if (overlayConfig.showTimestamp) {
-            val effectiveTime = if (useLiveClockForVideo) {
-                timestampMillis
+            val timeText = if (useLiveClockForVideo) {
+                CoordinateFormatter.formatVideoTimestamp(timestampMillis)
             } else {
-                locationFix?.timestampMillis ?: timestampMillis
+                CoordinateFormatter.formatTimestamp(locationFix?.timestampMillis ?: timestampMillis)
             }
-            val timeText = CoordinateFormatter.formatTimestamp(effectiveTime)
             val clippedTime = TextUtils.ellipsize(timeText, timePaint, textMaxWidth, TextUtils.TruncateAt.END).toString()
             canvas.drawText(clippedTime, x, cursorY, timePaint)
         }
@@ -356,14 +355,17 @@ class GeotagOverlayRenderer {
         canvas.drawCircle(cx, headY, pinRadius, pinPaint)
         canvas.drawCircle(cx, headY, pinRadius * 0.42f, pinCenterPaint)
 
+        tileBorderPaint.strokeWidth = max(2f, w * 0.012f)
         canvas.drawRoundRect(rect, cornerRadius, cornerRadius, tileBorderPaint)
 
         if (!locality.isNullOrBlank()) {
             mapLabelPaint.textSize = h * 0.11f
             val label = TextUtils.ellipsize(locality, mapLabelPaint, w * 0.84f, TextUtils.TruncateAt.END).toString()
             val tw = mapLabelPaint.measureText(label)
-            pillRect.set(cx - tw / 2f - 6f, rect.bottom - h * 0.22f, cx + tw / 2f + 6f, rect.bottom - h * 0.05f)
-            canvas.drawRoundRect(pillRect, 6f, 6f, pillBgPaint)
+            val pillPadX = max(6f, w * 0.045f)
+            val pillRadius = max(6f, h * 0.035f)
+            pillRect.set(cx - tw / 2f - pillPadX, rect.bottom - h * 0.22f, cx + tw / 2f + pillPadX, rect.bottom - h * 0.05f)
+            canvas.drawRoundRect(pillRect, pillRadius, pillRadius, pillBgPaint)
             canvas.drawText(label, cx - tw / 2f, pillRect.bottom - h * 0.045f, mapLabelPaint)
         }
 

@@ -1,6 +1,9 @@
 package com.example.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -37,6 +40,95 @@ import kotlinx.coroutines.delay
 const val ROUTE_CAMERA = "camera"
 const val ROUTE_GALLERY = "gallery"
 const val ROUTE_OVERLAY_SETTINGS = "overlay_settings"
+const val GOOGLE_PHOTOS_PACKAGE = "com.google.android.apps.photos"
+
+internal fun buildExternalMediaViewIntent(
+    uri: Uri?,
+    isVideo: Boolean,
+    mimeTypeOverride: String? = null,
+    targetPackage: String? = null,
+): Intent {
+    return if (uri != null) {
+        val mimeType = mimeTypeOverride?.takeIf { it.isNotBlank() }
+            ?: if (isVideo) "video/mp4" else "image/jpeg"
+        Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (targetPackage != null) {
+                setPackage(targetPackage)
+            }
+        }
+    } else {
+        val fallbackUri = if (isVideo) {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        val fallbackMime = if (isVideo) "video/*" else "image/*"
+        Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(fallbackUri, fallbackMime)
+            if (targetPackage != null) {
+                setPackage(targetPackage)
+            }
+        }
+    }
+}
+
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
+}
+
+internal fun openInGooglePhotosOrDefault(
+    context: Context,
+    uri: Uri?,
+    isVideo: Boolean,
+    mimeTypeOverride: String? = null,
+): Boolean {
+    val isNonActivityContext = context.findActivity() == null
+    fun launch(intent: Intent): Boolean {
+        if (isNonActivityContext) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+        }.isSuccess
+    }
+
+    if (uri != null) {
+        val resolvedMime = mimeTypeOverride?.takeIf { it.isNotBlank() }
+            ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: if (isVideo) "video/mp4" else "image/jpeg"
+
+        if (launch(buildExternalMediaViewIntent(uri, isVideo, resolvedMime, GOOGLE_PHOTOS_PACKAGE))) {
+            return true
+        }
+        return launch(buildExternalMediaViewIntent(uri, isVideo, resolvedMime, null))
+    }
+
+    val photosLaunchIntent = runCatching {
+        context.packageManager.getLaunchIntentForPackage(GOOGLE_PHOTOS_PACKAGE)
+    }.getOrNull()
+    if (photosLaunchIntent != null && launch(photosLaunchIntent)) {
+        return true
+    }
+    if (launch(buildExternalMediaViewIntent(null, isVideo, null, GOOGLE_PHOTOS_PACKAGE))) {
+        return true
+    }
+    if (launch(buildExternalMediaViewIntent(null, isVideo, null, null))) {
+        return true
+    }
+    val fallbackUri = if (isVideo) {
+        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+    } else {
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    }
+    return launch(Intent(Intent.ACTION_VIEW, fallbackUri))
+}
 
 @Composable
 fun GeoLensApp(viewModel: MainViewModel) {
@@ -86,30 +178,13 @@ fun GeoLensApp(viewModel: MainViewModel) {
         context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
     }
 
-    val openInDefaultGallery: (Uri?, Boolean) -> Unit = { uri, isVideo ->
-        val mimeType = if (isVideo) "video/mp4" else "image/jpeg"
-        val fallbackUri = if (isVideo) {
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        } else {
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        }
-        val viewIntent = if (uri != null) {
-            Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mimeType)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        } else {
-            Intent(Intent.ACTION_VIEW, fallbackUri)
-        }
-        runCatching {
-            context.startActivity(viewIntent)
-        }.onFailure {
-            runCatching {
-                context.startActivity(
-                    Intent(Intent.ACTION_VIEW, fallbackUri),
-                )
-            }
-        }
+    val openInDefaultGallery: (Uri?, Boolean, String?) -> Unit = { uri, isVideo, mimeType ->
+        openInGooglePhotosOrDefault(
+            context = context,
+            uri = uri,
+            isVideo = isVideo,
+            mimeTypeOverride = mimeType,
+        )
     }
 
     var showStartupSplash by remember { mutableStateOf(true) }
@@ -152,11 +227,17 @@ fun GeoLensApp(viewModel: MainViewModel) {
                     onToggleCameraLens = viewModel::toggleFrontBackCamera,
                     onOpenSettings = { navController.navigate(ROUTE_OVERLAY_SETTINGS) },
                     onOpenGallery = {
-                        viewModel.refreshGallery()
-                        navController.navigate(ROUTE_GALLERY)
+                        val targetUri = uiState.lastCapturedUri
+                        val targetMime = uiState.capturedPhotos.firstOrNull { it.uri == targetUri }?.mimeType
+                        openInDefaultGallery(targetUri, uiState.lastCapturedIsVideo, targetMime)
                     },
                     onOpenInDefaultGallery = { uri ->
-                        openInDefaultGallery(uri, uiState.lastCapturedIsVideo)
+                        val targetItem = uiState.capturedPhotos.firstOrNull { it.uri == uri }
+                        openInDefaultGallery(
+                            uri,
+                            targetItem?.isVideo ?: uiState.lastCapturedIsVideo,
+                            targetItem?.mimeType,
+                        )
                     },
                     onPhotoCaptured = { file, fullAspect ->
                         viewModel.onRawPhotoCaptured(file, fullAspect)
@@ -176,7 +257,10 @@ fun GeoLensApp(viewModel: MainViewModel) {
                 GalleryScreen(
                     photos = uiState.capturedPhotos,
                     onBack = { navController.popBackStack() },
-                    onOpenInDefaultGallery = { uri, isVideo -> openInDefaultGallery(uri, isVideo) },
+                    onOpenInDefaultGallery = { uri, isVideo ->
+                        val targetMime = uiState.capturedPhotos.firstOrNull { it.uri == uri }?.mimeType
+                        openInDefaultGallery(uri, isVideo, targetMime)
+                    },
                     onLoadExif = { uri -> viewModel.loadExifSummary(uri) },
                     onDeletePhoto = viewModel::deletePhoto,
                 )

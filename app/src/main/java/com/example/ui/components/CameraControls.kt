@@ -125,7 +125,10 @@ fun TopCameraControlsBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Surface(
                 color = Color(0x99141619),
                 shape = CircleShape,
@@ -161,17 +164,21 @@ fun TopCameraControlsBar(
                     .semantics { contentDescription = "Aspect ratio ${uiState.overlayConfig.aspectRatio.label}" }
                     .testTag("aspect_ratio_button"),
             ) {
-                Text(
-                    text = uiState.overlayConfig.aspectRatio.label,
-                    style = TelemetryTextStyle.copy(
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (uiState.isRecording) PrecisionAmber.copy(alpha = 0.45f) else PrecisionAmber,
-                    ),
-                    modifier = Modifier
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .rotate(iconRotation),
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = uiState.overlayConfig.aspectRatio.label,
+                        style = TelemetryTextStyle.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (uiState.isRecording) PrecisionAmber.copy(alpha = 0.45f) else PrecisionAmber,
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .rotate(iconRotation),
+                    )
+                }
             }
 
             Surface(
@@ -199,7 +206,7 @@ fun TopCameraControlsBar(
             }
         }
 
-        // Online / Offline Satellite Map toggle pill
+        // Online / Offline Satellite Map toggle pill in its original single-row top bar position
         Surface(
             color = Color(0xB3141619),
             shape = RoundedCornerShape(999.dp),
@@ -237,6 +244,8 @@ fun TopCameraControlsBar(
                         }
                     },
                     style = TelemetryTextStyle.copy(fontSize = 11.sp, color = Color.White),
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
@@ -378,6 +387,8 @@ fun CameraModeSwitcher(
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 0.8.sp,
                         ),
+                        maxLines = 1,
+                        softWrap = false,
                         color = textColor,
                     )
                 }

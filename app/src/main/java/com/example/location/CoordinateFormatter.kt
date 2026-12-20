@@ -105,6 +105,11 @@ object CoordinateFormatter {
         return formatter.format(Date(timestampMillis))
     }
 
+    fun formatVideoTimestamp(timestampMillis: Long): String {
+        val formatter = SimpleDateFormat("EEEE, dd/MM/yyyy hh:mm:ss a z", Locale.getDefault())
+        return formatter.format(Date(timestampMillis))
+    }
+
     fun formatExifDateTime(timestampMillis: Long): String {
         val formatter = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
         return formatter.format(Date(timestampMillis))

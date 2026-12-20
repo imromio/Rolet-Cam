@@ -187,9 +187,33 @@ class ExampleRobolectricTest {
 
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("camera_mode_switcher").assertIsDisplayed()
+        val aspectBounds = composeTestRule.onNodeWithTag("aspect_ratio_button").fetchSemanticsNode().boundsInRoot
+        val mapChipBounds = composeTestRule.onNodeWithTag("map_mode_toggle_chip").fetchSemanticsNode().boundsInRoot
+        val watermarkBounds = composeTestRule.onNodeWithTag("watermark_preview_card").fetchSemanticsNode().boundsInRoot
+        val modeBounds = composeTestRule.onNodeWithTag("camera_mode_switcher").fetchSemanticsNode().boundsInRoot
+        val shutterBounds = composeTestRule.onNodeWithTag("shutter_button").fetchSemanticsNode().boundsInRoot
+        // Online/Offline map toggle sits in the top bar aligned with aspect ratio
+        org.junit.Assert.assertTrue(
+            "Online/Offline map chip should align vertically with top bar aspect ratio button",
+            kotlin.math.abs(mapChipBounds.center.y - aspectBounds.center.y) < 30f,
+        )
+        // Mode switch sits strictly BELOW GPS watermark card and ABOVE shutter button with no overlap
+        org.junit.Assert.assertTrue(
+            "Mode switch (${modeBounds.top}) should be below GPS watermark (${watermarkBounds.bottom})",
+            modeBounds.top >= watermarkBounds.bottom - 1f,
+        )
+        org.junit.Assert.assertTrue(
+            "Mode switch (${modeBounds.bottom}) should be above shutter button (${shutterBounds.top})",
+            modeBounds.bottom <= shutterBounds.top + 1f,
+        )
         composeTestRule.onNodeWithTag("mode_video_button").performClick()
         assertEquals(com.example.model.CameraMode.VIDEO, selectedMode)
         assertEquals("01:05", com.example.ui.components.formatDurationMmSs(65L))
+        val videoTs = CoordinateFormatter.formatVideoTimestamp(1700000005000L)
+        org.junit.Assert.assertTrue(
+            "Video timestamp should include hh:mm:ss seconds: $videoTs",
+            Regex("\\d{2}:\\d{2}:\\d{2}").containsMatchIn(videoTs),
+        )
     }
 
     @Test
@@ -284,5 +308,52 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("gallery_photo_item_1").assertIsDisplayed()
         composeTestRule.onNodeWithTag("gallery_video_item_2").assertIsDisplayed()
         composeTestRule.onNodeWithText("00:12").assertIsDisplayed()
+    }
+
+    @Test
+    fun `external media view intent uses ACTION_VIEW with proper MIME type and read grant for photos and videos`() {
+        val photoUri = android.net.Uri.parse("content://media/external/images/media/101")
+        val photoIntent = com.example.ui.buildExternalMediaViewIntent(
+            uri = photoUri,
+            isVideo = false,
+            targetPackage = com.example.ui.GOOGLE_PHOTOS_PACKAGE,
+        )
+        assertEquals(android.content.Intent.ACTION_VIEW, photoIntent.action)
+        assertEquals(photoUri, photoIntent.data)
+        assertEquals("image/jpeg", photoIntent.type)
+        assertEquals(com.example.ui.GOOGLE_PHOTOS_PACKAGE, photoIntent.`package`)
+        org.junit.Assert.assertTrue(
+            (photoIntent.flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0,
+        )
+
+        val videoUri = android.net.Uri.parse("content://media/external/video/media/202")
+        val videoIntent = com.example.ui.buildExternalMediaViewIntent(
+            uri = videoUri,
+            isVideo = true,
+            targetPackage = null,
+        )
+        assertEquals(android.content.Intent.ACTION_VIEW, videoIntent.action)
+        assertEquals(videoUri, videoIntent.data)
+        assertEquals("video/mp4", videoIntent.type)
+        org.junit.Assert.assertNull(videoIntent.`package`)
+        org.junit.Assert.assertTrue(
+            (videoIntent.flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0,
+        )
+
+        val fallbackPhotoIntent = com.example.ui.buildExternalMediaViewIntent(
+            uri = null,
+            isVideo = false,
+        )
+        assertEquals(android.content.Intent.ACTION_VIEW, fallbackPhotoIntent.action)
+        assertEquals(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, fallbackPhotoIntent.data)
+        assertEquals("image/*", fallbackPhotoIntent.type)
+
+        val fallbackVideoIntent = com.example.ui.buildExternalMediaViewIntent(
+            uri = null,
+            isVideo = true,
+        )
+        assertEquals(android.content.Intent.ACTION_VIEW, fallbackVideoIntent.action)
+        assertEquals(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, fallbackVideoIntent.data)
+        assertEquals("video/*", fallbackVideoIntent.type)
     }
 }

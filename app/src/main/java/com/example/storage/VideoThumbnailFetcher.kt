@@ -19,7 +19,7 @@ object VideoThumbnailFetcher {
 
     fun getCached(uri: Uri): Bitmap? = cache.get(uri.toString())?.takeIf { !it.isRecycled }
 
-    suspend fun loadThumbnail(context: Context, uri: Uri, sizePx: Int = 360): Bitmap? =
+    suspend fun loadThumbnail(context: Context, uri: Uri, sizePx: Int = 480): Bitmap? =
         withContext(Dispatchers.IO) {
             val key = uri.toString()
             getCached(uri)?.let { return@withContext it }
