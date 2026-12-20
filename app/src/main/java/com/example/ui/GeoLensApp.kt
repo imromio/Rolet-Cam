@@ -51,6 +51,16 @@ fun GeoLensApp(viewModel: MainViewModel) {
         viewModel.refreshPermissionStatus(context)
     }
 
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        viewModel.refreshPermissionStatus(context)
+    }
+
+    val requestAudioPermission = {
+        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
     val requestCorePermissions = {
         val perms = buildList {
             add(Manifest.permission.CAMERA)
@@ -76,21 +86,27 @@ fun GeoLensApp(viewModel: MainViewModel) {
         context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
     }
 
-    val openInDefaultGallery: (Uri?) -> Unit = { uri ->
+    val openInDefaultGallery: (Uri?, Boolean) -> Unit = { uri, isVideo ->
+        val mimeType = if (isVideo) "video/mp4" else "image/jpeg"
+        val fallbackUri = if (isVideo) {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
         val viewIntent = if (uri != null) {
             Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "image/jpeg")
+                setDataAndType(uri, mimeType)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         } else {
-            Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+            Intent(Intent.ACTION_VIEW, fallbackUri)
         }
         runCatching {
             context.startActivity(viewIntent)
         }.onFailure {
             runCatching {
                 context.startActivity(
-                    Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI),
+                    Intent(Intent.ACTION_VIEW, fallbackUri),
                 )
             }
         }
@@ -126,21 +142,30 @@ fun GeoLensApp(viewModel: MainViewModel) {
                 CameraScreen(
                     uiState = uiState,
                     onRequestPermissions = requestCorePermissions,
+                    onRequestAudioPermission = requestAudioPermission,
                     onOpenLocationSettings = openLocationSettings,
                     onCycleFlashMode = viewModel::cycleFlashMode,
                     onCycleAspectRatio = viewModel::cycleAspectRatio,
                     onToggleGridLines = viewModel::toggleGridLines,
                     onToggleMiniMapSource = viewModel::toggleMiniMapSource,
+                    onCameraModeChange = viewModel::setCameraMode,
                     onToggleCameraLens = viewModel::toggleFrontBackCamera,
                     onOpenSettings = { navController.navigate(ROUTE_OVERLAY_SETTINGS) },
                     onOpenGallery = {
                         viewModel.refreshGallery()
                         navController.navigate(ROUTE_GALLERY)
                     },
-                    onOpenInDefaultGallery = openInDefaultGallery,
+                    onOpenInDefaultGallery = { uri ->
+                        openInDefaultGallery(uri, uiState.lastCapturedIsVideo)
+                    },
                     onPhotoCaptured = { file, fullAspect ->
                         viewModel.onRawPhotoCaptured(file, fullAspect)
                     },
+                    onCreateVideoOutputOptions = viewModel::createVideoOutputOptions,
+                    onRecordingStarted = viewModel::onRecordingStarted,
+                    onRecordingTick = viewModel::onRecordingTick,
+                    onRecordingSaved = viewModel::onRecordingSaved,
+                    onRecordingFailed = viewModel::onRecordingFailed,
                     onCaptureFailed = viewModel::onCaptureFailed,
                     onClearCaptureMessage = viewModel::clearCaptureMessage,
                     onCameraReadyChanged = { ready -> isCameraReady = ready },
@@ -151,7 +176,7 @@ fun GeoLensApp(viewModel: MainViewModel) {
                 GalleryScreen(
                     photos = uiState.capturedPhotos,
                     onBack = { navController.popBackStack() },
-                    onOpenInDefaultGallery = { uri -> openInDefaultGallery(uri) },
+                    onOpenInDefaultGallery = { uri, isVideo -> openInDefaultGallery(uri, isVideo) },
                     onLoadExif = { uri -> viewModel.loadExifSummary(uri) },
                     onDeletePhoto = viewModel::deletePhoto,
                 )

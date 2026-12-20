@@ -155,4 +155,134 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("minimap_radio_GOOGLE_LIVE_SATELLITE").performScrollTo().performClick()
         assertEquals(MiniMapSource.GOOGLE_LIVE_SATELLITE, selectedSource)
     }
+
+    @Test
+    fun `camera mode switcher toggles between photo and video and shows recording timer`() {
+        var selectedMode = com.example.model.CameraMode.PHOTO
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                CameraScreen(
+                    uiState = GeoLensUiState(
+                        cameraMode = selectedMode,
+                        isRecording = false,
+                        permissionStatus = PermissionStatus(cameraGranted = false, fineLocationGranted = true),
+                    ),
+                    onRequestPermissions = {},
+                    onOpenLocationSettings = {},
+                    onCycleFlashMode = {},
+                    onCycleAspectRatio = {},
+                    onToggleGridLines = {},
+                    onToggleMiniMapSource = {},
+                    onCameraModeChange = { selectedMode = it },
+                    onToggleCameraLens = {},
+                    onOpenSettings = {},
+                    onOpenGallery = {},
+                    onOpenInDefaultGallery = {},
+                    onPhotoCaptured = { _, _ -> },
+                    onCaptureFailed = {},
+                    onClearCaptureMessage = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("camera_mode_switcher").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("mode_video_button").performClick()
+        assertEquals(com.example.model.CameraMode.VIDEO, selectedMode)
+        assertEquals("01:05", com.example.ui.components.formatDurationMmSs(65L))
+    }
+
+    @Test
+    fun `device orientation mapping computes exact surface rotation and relative ui angle`() {
+        assertEquals(
+            android.view.Surface.ROTATION_0,
+            com.example.ui.components.sensorDegreesToSurfaceRotation(0, android.view.Surface.ROTATION_0),
+        )
+        assertEquals(
+            android.view.Surface.ROTATION_270,
+            com.example.ui.components.sensorDegreesToSurfaceRotation(90, android.view.Surface.ROTATION_0),
+        )
+        assertEquals(
+            android.view.Surface.ROTATION_180,
+            com.example.ui.components.sensorDegreesToSurfaceRotation(180, android.view.Surface.ROTATION_0),
+        )
+        assertEquals(
+            android.view.Surface.ROTATION_90,
+            com.example.ui.components.sensorDegreesToSurfaceRotation(270, android.view.Surface.ROTATION_0),
+        )
+        // Hysteresis keeps ROTATION_0 near 48 degrees
+        assertEquals(
+            android.view.Surface.ROTATION_0,
+            com.example.ui.components.sensorDegreesToSurfaceRotation(48, android.view.Surface.ROTATION_0),
+        )
+        // Auto-rotate OFF (display locked at 0): right side up -> +90f, left side up -> -90f
+        assertEquals(
+            90f,
+            com.example.ui.components.computeRelativeUiRotation(
+                targetSurfaceRotation = android.view.Surface.ROTATION_90,
+                displaySurfaceRotation = android.view.Surface.ROTATION_0,
+            ),
+            0.01f,
+        )
+        assertEquals(
+            -90f,
+            com.example.ui.components.computeRelativeUiRotation(
+                targetSurfaceRotation = android.view.Surface.ROTATION_270,
+                displaySurfaceRotation = android.view.Surface.ROTATION_0,
+            ),
+            0.01f,
+        )
+        // Auto-rotate ON (display matches sensor): relative UI rotation is 0f
+        assertEquals(
+            0f,
+            com.example.ui.components.computeRelativeUiRotation(
+                targetSurfaceRotation = android.view.Surface.ROTATION_90,
+                displaySurfaceRotation = android.view.Surface.ROTATION_90,
+            ),
+            0.01f,
+        )
+    }
+
+    @Test
+    fun `gallery screen renders mixed photo and video items with duration badge`() {
+        val sampleItems = listOf(
+            com.example.model.CapturedPhoto(
+                id = 1L,
+                uri = android.net.Uri.parse("content://media/external/images/media/1"),
+                displayName = "IMG_GEOLENS_20261220_100000.jpg",
+                dateTakenMillis = 1700000002000L,
+                sizeBytes = 102400L,
+                mediaType = com.example.model.MediaType.PHOTO,
+                mimeType = "image/jpeg",
+            ),
+            com.example.model.CapturedPhoto(
+                id = 2L,
+                uri = android.net.Uri.parse("content://media/external/video/media/2"),
+                displayName = "VID_ROLET_20261220_100010.mp4",
+                dateTakenMillis = 1700000003000L,
+                sizeBytes = 2048000L,
+                mediaType = com.example.model.MediaType.VIDEO,
+                mimeType = "video/mp4",
+                durationMillis = 12_000L,
+            ),
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                com.example.ui.screens.GalleryScreen(
+                    photos = sampleItems,
+                    onBack = {},
+                    onOpenInDefaultGallery = { _, _ -> },
+                    onLoadExif = { null },
+                    onDeletePhoto = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Camera Media (2)").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("gallery_photo_item_1").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("gallery_video_item_2").assertIsDisplayed()
+        composeTestRule.onNodeWithText("00:12").assertIsDisplayed()
+    }
 }

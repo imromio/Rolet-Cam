@@ -16,6 +16,7 @@ import com.example.location.OfflineGeocoder
 import com.example.model.AddressState
 import com.example.model.CameraAspectRatio
 import com.example.model.CameraFlashMode
+import com.example.model.CameraMode
 import com.example.model.CapturedPhoto
 import com.example.model.CompassState
 import com.example.model.CoordinateFormat
@@ -47,9 +48,13 @@ data class GeoLensUiState(
     val overlayConfig: OverlayConfig = OverlayConfig(),
     val currentTimeMillis: Long = System.currentTimeMillis(),
     val flashMode: CameraFlashMode = CameraFlashMode.AUTO,
+    val cameraMode: CameraMode = CameraMode.PHOTO,
     val useFrontCamera: Boolean = false,
     val isCapturing: Boolean = false,
+    val isRecording: Boolean = false,
+    val recordingDurationSeconds: Long = 0L,
     val lastCapturedUri: Uri? = null,
+    val lastCapturedIsVideo: Boolean = false,
     val captureStatusMessage: String? = null,
     val capturedPhotos: List<CapturedPhoto> = emptyList(),
 )
@@ -76,9 +81,13 @@ class MainViewModel(
 
     private data class CameraControlState(
         val flashMode: CameraFlashMode = CameraFlashMode.AUTO,
+        val cameraMode: CameraMode = CameraMode.PHOTO,
         val useFrontCamera: Boolean = false,
         val isCapturing: Boolean = false,
+        val isRecording: Boolean = false,
+        val recordingDurationSeconds: Long = 0L,
         val lastCapturedUri: Uri? = null,
+        val lastCapturedIsVideo: Boolean = false,
         val captureStatusMessage: String? = null,
     )
 
@@ -110,9 +119,17 @@ class MainViewModel(
             overlayConfig = config,
             currentTimeMillis = now,
             flashMode = cam.flashMode,
+            cameraMode = cam.cameraMode,
             useFrontCamera = cam.useFrontCamera,
             isCapturing = cam.isCapturing,
+            isRecording = cam.isRecording,
+            recordingDurationSeconds = cam.recordingDurationSeconds,
             lastCapturedUri = cam.lastCapturedUri ?: photos.firstOrNull()?.uri,
+            lastCapturedIsVideo = if (cam.lastCapturedUri != null) {
+                cam.lastCapturedIsVideo
+            } else {
+                photos.firstOrNull()?.isVideo == true
+            },
             captureStatusMessage = cam.captureStatusMessage,
             capturedPhotos = photos,
         )
@@ -165,6 +182,10 @@ class MainViewModel(
         } else {
             true
         }
+        val recordAudioGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
         val serviceEnabled = locationRepository.isLocationServiceEnabled()
 
         val previous = permissionFlow.value
@@ -173,6 +194,7 @@ class MainViewModel(
             fineLocationGranted = fineGranted,
             coarseLocationGranted = coarseGranted,
             legacyStorageGranted = legacyStorageGranted,
+            recordAudioGranted = recordAudioGranted,
             locationServiceEnabled = serviceEnabled,
         )
         permissionFlow.value = updated
@@ -271,10 +293,67 @@ class MainViewModel(
             cameraControlFlow.value = cameraControlFlow.value.copy(
                 isCapturing = false,
                 lastCapturedUri = savedUri ?: cameraControlFlow.value.lastCapturedUri,
+                lastCapturedIsVideo = if (savedUri != null) false else cameraControlFlow.value.lastCapturedIsVideo,
                 captureStatusMessage = message,
             )
             refreshGallery()
         }
+    }
+
+    fun setCameraMode(mode: CameraMode) {
+        if (cameraControlFlow.value.isRecording) return
+        cameraControlFlow.value = cameraControlFlow.value.copy(cameraMode = mode)
+    }
+
+    fun createVideoOutputOptions(captureTimeMillis: Long): androidx.camera.video.MediaStoreOutputOptions {
+        val fileStamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US)
+            .format(java.util.Date(captureTimeMillis))
+        val displayName = "VID_ROLET_${fileStamp}_${captureTimeMillis % 1000}.mp4"
+        return mediaStorePhotoRepository.createVideoOutputOptions(
+            displayName = displayName,
+            dateTakenMillis = captureTimeMillis,
+            locationFix = locationFixFlow.value,
+        )
+    }
+
+    fun onRecordingStarted() {
+        cameraControlFlow.value = cameraControlFlow.value.copy(
+            isRecording = true,
+            recordingDurationSeconds = 0L,
+            captureStatusMessage = null,
+        )
+    }
+
+    fun onRecordingTick(durationSeconds: Long) {
+        if (cameraControlFlow.value.isRecording) {
+            cameraControlFlow.value = cameraControlFlow.value.copy(
+                recordingDurationSeconds = durationSeconds,
+            )
+        }
+    }
+
+    fun onRecordingSaved(savedUri: Uri?, hasGps: Boolean) {
+        val message = when {
+            savedUri != null && hasGps -> "Video saved to Camera Gallery"
+            savedUri != null -> "Video saved (No GPS fix)"
+            else -> "Video save failed"
+        }
+        cameraControlFlow.value = cameraControlFlow.value.copy(
+            isRecording = false,
+            recordingDurationSeconds = 0L,
+            lastCapturedUri = savedUri ?: cameraControlFlow.value.lastCapturedUri,
+            lastCapturedIsVideo = if (savedUri != null) true else cameraControlFlow.value.lastCapturedIsVideo,
+            captureStatusMessage = message,
+        )
+        refreshGallery()
+    }
+
+    fun onRecordingFailed(reason: String) {
+        cameraControlFlow.value = cameraControlFlow.value.copy(
+            isRecording = false,
+            recordingDurationSeconds = 0L,
+            captureStatusMessage = reason,
+        )
     }
 
     fun onCaptureFailed(reason: String) {

@@ -1,22 +1,38 @@
 package com.example.ui.screens
 
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.graphics.PorterDuff
 import android.media.MediaActionSound
 import android.net.Uri
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
 import android.view.Surface
 import android.view.ViewGroup
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.MirrorMode
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.effects.OverlayEffect
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
-import androidx.lifecycle.Observer
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -41,32 +57,16 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.FlashAuto
-import androidx.compose.material.icons.rounded.FlashOff
-import androidx.compose.material.icons.rounded.FlashOn
-import androidx.compose.material.icons.rounded.FlipCameraAndroid
-import androidx.compose.material.icons.rounded.GridOff
-import androidx.compose.material.icons.rounded.GridOn
-import androidx.compose.material.icons.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -74,44 +74,51 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.CameraAspectRatio
 import com.example.model.CameraFlashMode
+import com.example.model.CameraMode
 import com.example.model.MiniMapSource
+import com.example.storage.GeotagOverlayRenderer
+import com.example.storage.LiveOverlaySnapshot
+import com.example.storage.SatelliteTileFetcher
 import com.example.ui.GeoLensUiState
+import com.example.ui.components.CameraModeSwitcher
+import com.example.ui.components.CameraPermissionOverlayPrompt
+import com.example.ui.components.CameraShutterBar
+import com.example.ui.components.RecordingTimerPill
+import com.example.ui.components.RotatedWatermarkOverlay
+import com.example.ui.components.TopCameraControlsBar
 import com.example.ui.components.WatermarkPreviewCard
+import com.example.ui.components.computeRelativeUiRotation
+import com.example.ui.components.rememberDeviceOrientationState
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.PrecisionAmber
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.SignalEmerald
-import com.example.ui.theme.TelemetryTextStyle
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
 @Composable
@@ -131,20 +138,79 @@ fun CameraScreen(
     onCaptureFailed: (String) -> Unit,
     onClearCaptureMessage: () -> Unit,
     modifier: Modifier = Modifier,
+    onRequestAudioPermission: () -> Unit = {},
+    onCameraModeChange: (CameraMode) -> Unit = {},
+    onCreateVideoOutputOptions: ((Long) -> MediaStoreOutputOptions)? = null,
+    onRecordingStarted: () -> Unit = {},
+    onRecordingTick: (Long) -> Unit = {},
+    onRecordingSaved: (Uri?, Boolean) -> Unit = { _, _ -> },
+    onRecordingFailed: (String) -> Unit = {},
     onCameraReadyChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val perms = uiState.permissionStatus
     val aspectRatioMode = uiState.overlayConfig.aspectRatio
+    val cameraMode = uiState.cameraMode
+
+    val deviceOrientation = rememberDeviceOrientationState(context)
 
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var isCameraStreaming by remember { mutableStateOf(false) }
     var zoomRatio by remember { mutableFloatStateOf(1f) }
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
     var showShutterFlash by remember { mutableStateOf(false) }
+    var requestedAudioPromptOnce by remember { mutableStateOf(false) }
+    var cachedVideoSatelliteTile by remember { mutableStateOf<Bitmap?>(null) }
+
+    val overlaySnapshotRef = remember { AtomicReference(LiveOverlaySnapshot()) }
+    val overlayRenderer = remember { GeotagOverlayRenderer() }
+    val latestUiState by rememberUpdatedState(uiState)
+    val latestOnRecordingSaved by rememberUpdatedState(onRecordingSaved)
+    val latestOnRecordingFailed by rememberUpdatedState(onRecordingFailed)
+
+    // Preload Google live satellite tile off the main/GL threads for video OverlayEffect
+    LaunchedEffect(
+        uiState.overlayConfig.miniMapSource,
+        uiState.locationFix?.latitude,
+        uiState.locationFix?.longitude,
+    ) {
+        val fix = uiState.locationFix
+        cachedVideoSatelliteTile = if (
+            uiState.overlayConfig.miniMapSource == MiniMapSource.GOOGLE_LIVE_SATELLITE &&
+            fix != null
+        ) {
+            SatelliteTileFetcher.fetchCenteredSatelliteBitmap(
+                latitude = fix.latitude,
+                longitude = fix.longitude,
+            )
+        } else {
+            null
+        }
+    }
+
+    // Keep OverlayEffect snapshot continuously fresh
+    LaunchedEffect(
+        uiState.locationFix,
+        uiState.compassState,
+        uiState.addressState,
+        uiState.overlayConfig,
+        cachedVideoSatelliteTile,
+    ) {
+        overlaySnapshotRef.set(
+            LiveOverlaySnapshot(
+                locationFix = uiState.locationFix,
+                compassState = uiState.compassState,
+                addressState = uiState.addressState,
+                overlayConfig = uiState.overlayConfig,
+                liveSatelliteTile = cachedVideoSatelliteTile,
+            ),
+        )
+    }
 
     LaunchedEffect(isCameraStreaming, perms.cameraGranted, cameraError) {
         onCameraReadyChanged(isCameraStreaming || !perms.cameraGranted || cameraError != null)
@@ -153,10 +219,13 @@ fun CameraScreen(
     val shutterSound = remember {
         MediaActionSound().apply {
             runCatching { load(MediaActionSound.SHUTTER_CLICK) }
+            runCatching { load(MediaActionSound.START_VIDEO_RECORDING) }
+            runCatching { load(MediaActionSound.STOP_VIDEO_RECORDING) }
         }
     }
     DisposableEffect(Unit) {
         onDispose {
+            runCatching { activeRecording?.stop() }
             runCatching { shutterSound.release() }
         }
     }
@@ -169,6 +238,20 @@ fun CameraScreen(
             )
             scaleType = PreviewView.ScaleType.FILL_CENTER
             implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+        }
+    }
+
+    val displayRotation = previewView.display?.rotation ?: Surface.ROTATION_0
+    val relativeUiRotation = computeRelativeUiRotation(
+        targetSurfaceRotation = deviceOrientation.targetSurfaceRotation,
+        displaySurfaceRotation = displayRotation,
+    )
+
+    // Dynamically update CameraX targetRotation whenever the user rotates the physical phone
+    LaunchedEffect(deviceOrientation.targetSurfaceRotation, imageCapture, videoCapture, uiState.isRecording) {
+        imageCapture?.targetRotation = deviceOrientation.targetSurfaceRotation
+        if (!uiState.isRecording) {
+            videoCapture?.targetRotation = deviceOrientation.targetSurfaceRotation
         }
     }
 
@@ -212,11 +295,13 @@ fun CameraScreen(
     }
 
     if (perms.cameraGranted) {
-        DisposableEffect(lifecycleOwner, uiState.useFrontCamera, aspectRatioMode) {
+        DisposableEffect(lifecycleOwner, uiState.useFrontCamera, aspectRatioMode, cameraMode) {
             isCameraStreaming = false
             val providerFuture = ProcessCameraProvider.getInstance(context)
             val executor = ContextCompat.getMainExecutor(context)
             var activeProvider: ProcessCameraProvider? = null
+            var overlayEffect: OverlayEffect? = null
+            var overlayThread: HandlerThread? = null
 
             providerFuture.addListener(
                 {
@@ -238,33 +323,114 @@ fun CameraScreen(
                             .setAspectRatioStrategy(aspectStrategy)
                             .build()
 
-                        val rotation = previewView.display?.rotation ?: Surface.ROTATION_0
+                        val initialRotation = deviceOrientation.targetSurfaceRotation
 
                         val preview = Preview.Builder()
                             .setResolutionSelector(resolutionSelector)
-                            .setTargetRotation(rotation)
+                            .setTargetRotation(previewView.display?.rotation ?: Surface.ROTATION_0)
                             .build()
                             .also {
                                 it.surfaceProvider = previewView.surfaceProvider
                             }
 
-                        val capture = ImageCapture.Builder()
-                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                            .setResolutionSelector(resolutionSelector)
-                            .setTargetRotation(rotation)
-                            .setFlashMode(
-                                when (uiState.flashMode) {
-                                    CameraFlashMode.AUTO -> ImageCapture.FLASH_MODE_AUTO
-                                    CameraFlashMode.ON -> ImageCapture.FLASH_MODE_ON
-                                    CameraFlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
-                                }
-                            )
-                            .build()
-
                         provider.unbindAll()
-                        val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+
+                        val camera = if (cameraMode == CameraMode.PHOTO) {
+                            val capture = ImageCapture.Builder()
+                                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                                .setResolutionSelector(resolutionSelector)
+                                .setTargetRotation(initialRotation)
+                                .setFlashMode(
+                                    when (uiState.flashMode) {
+                                        CameraFlashMode.AUTO -> ImageCapture.FLASH_MODE_AUTO
+                                        CameraFlashMode.ON -> ImageCapture.FLASH_MODE_ON
+                                        CameraFlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
+                                    },
+                                )
+                                .build()
+                            imageCapture = capture
+                            videoCapture = null
+                            provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                        } else {
+                            imageCapture = null
+                            val recorder = Recorder.Builder()
+                                .setQualitySelector(QualitySelector.from(Quality.HD))
+                                .build()
+                            val vidCapture = VideoCapture.Builder(recorder)
+                                .setTargetRotation(initialRotation)
+                                .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                                .build()
+                            videoCapture = vidCapture
+
+                            // Attach OverlayEffect onto VIDEO_CAPTURE frames so the GPS tag is burned
+                            // directly into recorded MP4 videos while preview keeps crisp Compose card
+                            val thread = HandlerThread("RoletCamVideoOverlay").apply { start() }
+                            overlayThread = thread
+                            val handler = Handler(thread.looper)
+                            val effect = OverlayEffect(
+                                CameraEffect.VIDEO_CAPTURE,
+                                5,
+                                handler,
+                            ) { err ->
+                                Log.w("RoletCamOverlay", "OverlayEffect error", err)
+                            }.apply {
+                                setOnDrawListener { frame ->
+                                    val canvas = frame.overlayCanvas
+                                    canvas.drawColor(AndroidColor.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                                    val bufW = frame.size.width.toFloat().coerceAtLeast(1f)
+                                    val bufH = frame.size.height.toFloat().coerceAtLeast(1f)
+                                    val rot = ((frame.rotationDegrees % 360) + 360) % 360
+                                    val swapDims = rot == 90 || rot == 270
+                                    val dispW = if (swapDims) bufH else bufW
+                                    val dispH = if (swapDims) bufW else bufH
+                                    val snapshot = overlaySnapshotRef.get()
+
+                                    canvas.save()
+                                    // Map viewer upright coordinates (dispW x dispH) into the video buffer
+                                    // so the GPS tag always appears upright at the bottom of the playback frame
+                                    canvas.translate(bufW / 2f, bufH / 2f)
+                                    canvas.rotate(-rot.toFloat())
+                                    if (frame.isMirroring) {
+                                        canvas.scale(-1f, 1f)
+                                    }
+                                    canvas.translate(-dispW / 2f, -dispH / 2f)
+
+                                    overlayRenderer.drawOverlayCard(
+                                        canvas = canvas,
+                                        width = dispW,
+                                        height = dispH,
+                                        locationFix = snapshot.locationFix,
+                                        compassState = snapshot.compassState,
+                                        addressState = snapshot.addressState,
+                                        overlayConfig = snapshot.overlayConfig,
+                                        timestampMillis = System.currentTimeMillis(),
+                                        liveSatelliteTile = snapshot.liveSatelliteTile,
+                                        useLiveClockForVideo = true,
+                                    )
+                                    canvas.restore()
+                                    true
+                                }
+                            }
+                            overlayEffect = effect
+
+                            val useCaseGroup = UseCaseGroup.Builder()
+                                .addUseCase(preview)
+                                .addUseCase(vidCapture)
+                                .addEffect(effect)
+                                .build()
+
+                            try {
+                                provider.bindToLifecycle(lifecycleOwner, selector, useCaseGroup)
+                            } catch (effectErr: Throwable) {
+                                Log.w("RoletCamOverlay", "Binding with OverlayEffect failed; falling back", effectErr)
+                                effect.close()
+                                overlayEffect = null
+                                provider.unbindAll()
+                                provider.bindToLifecycle(lifecycleOwner, selector, preview, vidCapture)
+                            }
+                        }
+
                         boundCamera = camera
-                        imageCapture = capture
                         zoomRatio = camera.cameraInfo.zoomState.value?.zoomRatio ?: 1f
                         cameraError = null
                     }.onFailure { err ->
@@ -275,6 +441,9 @@ fun CameraScreen(
             )
 
             onDispose {
+                runCatching { activeRecording?.stop() }
+                runCatching { overlayEffect?.close() }
+                runCatching { overlayThread?.quitSafely() }
                 activeProvider?.unbindAll()
             }
         }
@@ -285,8 +454,8 @@ fun CameraScreen(
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        val isLandscape = maxWidth > maxHeight
-        val screenPortraitRatio = if (isLandscape) {
+        val isLandscapeWindow = maxWidth > maxHeight
+        val screenPortraitRatio = if (isLandscapeWindow) {
             (maxHeight / maxWidth).coerceIn(0.35f, 0.85f)
         } else {
             (maxWidth / maxHeight).coerceIn(0.35f, 0.85f)
@@ -294,14 +463,14 @@ fun CameraScreen(
 
         val frameModifier = when (aspectRatioMode) {
             CameraAspectRatio.FOUR_THREE -> {
-                val ratio = if (isLandscape) 4f / 3f else 3f / 4f
+                val ratio = if (isLandscapeWindow) 4f / 3f else 3f / 4f
                 Modifier
                     .fillMaxWidth()
                     .aspectRatio(ratio)
                     .align(Alignment.Center)
             }
             CameraAspectRatio.SIXTEEN_NINE -> {
-                val ratio = if (isLandscape) 16f / 9f else 9f / 16f
+                val ratio = if (isLandscapeWindow) 16f / 9f else 9f / 16f
                 Modifier
                     .fillMaxWidth()
                     .aspectRatio(ratio)
@@ -313,6 +482,7 @@ fun CameraScreen(
         val takePhotoAction = {
             val captureUseCase = imageCapture
             if (captureUseCase != null && !uiState.isCapturing) {
+                captureUseCase.targetRotation = deviceOrientation.targetSurfaceRotation
                 showShutterFlash = true
                 runCatching { shutterSound.play(MediaActionSound.SHUTTER_CLICK) }
                 val tempFile = File(context.cacheDir, "capture_${System.currentTimeMillis()}.jpg")
@@ -331,6 +501,60 @@ fun CameraScreen(
                         }
                     },
                 )
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        val toggleVideoRecordingAction = {
+            val currentRecording = activeRecording
+            if (currentRecording != null) {
+                runCatching { shutterSound.play(MediaActionSound.STOP_VIDEO_RECORDING) }
+                currentRecording.stop()
+                activeRecording = null
+            } else {
+                val vidCapture = videoCapture
+                val optionsFactory = onCreateVideoOutputOptions
+                if (vidCapture != null && optionsFactory != null) {
+                    vidCapture.targetRotation = deviceOrientation.targetSurfaceRotation
+                    val hadGps = latestUiState.locationFix != null
+                    val outputOptions = optionsFactory(System.currentTimeMillis())
+                    runCatching { shutterSound.play(MediaActionSound.START_VIDEO_RECORDING) }
+                    var pending = vidCapture.output.prepareRecording(context, outputOptions)
+                    if (perms.recordAudioGranted) {
+                        pending = pending.withAudioEnabled()
+                    }
+                    activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+                        when (event) {
+                            is VideoRecordEvent.Start -> {
+                                onRecordingStarted()
+                            }
+                            is VideoRecordEvent.Status -> {
+                                val seconds = event.recordingStats.recordedDurationNanos / 1_000_000_000L
+                                onRecordingTick(seconds)
+                            }
+                            is VideoRecordEvent.Finalize -> {
+                                activeRecording = null
+                                if (!event.hasError()) {
+                                    latestOnRecordingSaved(event.outputResults.outputUri, hadGps)
+                                } else {
+                                    latestOnRecordingFailed(
+                                        "Video error: ${event.cause?.localizedMessage ?: "Recording stopped"}",
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val handleModeSwitch: (CameraMode) -> Unit = { newMode ->
+            if (!uiState.isRecording && newMode != cameraMode) {
+                onCameraModeChange(newMode)
+                if (newMode == CameraMode.VIDEO && !perms.recordAudioGranted && !requestedAudioPromptOnce) {
+                    requestedAudioPromptOnce = true
+                    onRequestAudioPermission()
+                }
             }
         }
 
@@ -373,7 +597,6 @@ fun CameraScreen(
                 )
             }
 
-            // Rule-of-thirds camera gridlines inside the active aspect frame
             if (uiState.overlayConfig.showGridLines) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val lineColor = Color.White.copy(alpha = 0.22f)
@@ -386,7 +609,6 @@ fun CameraScreen(
                 }
             }
 
-            // Tap-to-focus reticle
             focusTapOffset?.let { tap ->
                 val reticleRadiusPx = with(LocalDensity.current) { 28.dp.toPx() }
                 Box(
@@ -402,7 +624,6 @@ fun CameraScreen(
                 )
             }
 
-            // Camera startup buffering indicator until PreviewView starts streaming frames
             AnimatedVisibility(
                 visible = perms.cameraGranted && cameraError == null && !isCameraStreaming,
                 enter = fadeIn(),
@@ -434,28 +655,16 @@ fun CameraScreen(
                 }
             }
 
-            // For non-Full ratios (4:3, 16:9), show live Geotag overlay right inside the bottom of the frame!
+            // Inside 4:3 or 16:9 frame: keep live Geotag card upright at physical bottom edge
             if (aspectRatioMode != CameraAspectRatio.FULL) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .widthIn(max = 680.dp)
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                ) {
-                    WatermarkPreviewCard(
-                        locationFix = uiState.locationFix,
-                        compassState = uiState.compassState,
-                        addressState = uiState.addressState,
-                        overlayConfig = uiState.overlayConfig,
-                        currentTimeMillis = uiState.currentTimeMillis,
-                        modifier = Modifier.testTag("watermark_preview_card"),
-                    )
-                }
+                RotatedWatermarkOverlay(
+                    uiState = uiState,
+                    relativeUiRotationDegrees = relativeUiRotation,
+                )
             }
         }
 
-        // Brief shutter flash effect
+        // Brief shutter flash effect (photo mode)
         AnimatedVisibility(
             visible = showShutterFlash,
             enter = fadeIn(),
@@ -472,6 +681,7 @@ fun CameraScreen(
         TopCameraControlsBar(
             uiState = uiState,
             zoomRatio = zoomRatio,
+            uiRotationDegrees = relativeUiRotation,
             onCycleFlashMode = onCycleFlashMode,
             onCycleAspectRatio = onCycleAspectRatio,
             onToggleGridLines = onToggleGridLines,
@@ -483,7 +693,24 @@ fun CameraScreen(
                 .padding(horizontal = 10.dp, vertical = 10.dp),
         )
 
-        // Centered permission / camera error prompt when needed (single Enable Camera & GPS button)
+        // Active video recording timer pill
+        AnimatedVisibility(
+            visible = uiState.isRecording,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 64.dp),
+        ) {
+            RecordingTimerPill(
+                durationSeconds = uiState.recordingDurationSeconds,
+                isAudioMuted = !perms.recordAudioGranted,
+                uiRotationDegrees = relativeUiRotation,
+            )
+        }
+
+        // Centered permission / camera error prompt (single Enable Camera & GPS button)
         if (!perms.cameraGranted || !perms.legacyStorageGranted || cameraError != null) {
             CameraPermissionOverlayPrompt(
                 cameraGranted = perms.cameraGranted,
@@ -499,7 +726,7 @@ fun CameraScreen(
 
         // Capture feedback pill with one-tap "Open" in Default Gallery
         AnimatedVisibility(
-            visible = uiState.captureStatusMessage != null,
+            visible = uiState.captureStatusMessage != null && !uiState.isRecording,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -536,7 +763,7 @@ fun CameraScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.OpenInNew,
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                     contentDescription = stringResource(R.string.open_in_gallery),
                                     tint = ObsidianVoid,
                                     modifier = Modifier.size(14.dp),
@@ -553,7 +780,20 @@ fun CameraScreen(
             }
         }
 
-        // Bottom stack: Geotag overlay (when Full screen) + Shutter bar
+        // For Full-screen mode when rotated sideways/upside-down, draw RotatedWatermarkOverlay above controls area
+        val isFullAndRotated = aspectRatioMode == CameraAspectRatio.FULL && kotlin.math.abs(relativeUiRotation) > 45f
+        if (isFullAndRotated) {
+            RotatedWatermarkOverlay(
+                uiState = uiState,
+                relativeUiRotationDegrees = relativeUiRotation,
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(top = 62.dp, bottom = 140.dp),
+            )
+        }
+
+        // Bottom stack: Geotag overlay (Full mode portrait) + Photo/Video switcher + Shutter bar
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -581,7 +821,7 @@ fun CameraScreen(
                 }
             }
 
-            if (aspectRatioMode == CameraAspectRatio.FULL) {
+            if (aspectRatioMode == CameraAspectRatio.FULL && !isFullAndRotated) {
                 Box(
                     modifier = Modifier
                         .widthIn(max = 680.dp)
@@ -597,329 +837,35 @@ fun CameraScreen(
                         modifier = Modifier.testTag("watermark_preview_card"),
                     )
                 }
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
             }
+
+            CameraModeSwitcher(
+                currentMode = cameraMode,
+                enabled = !uiState.isRecording && !uiState.isCapturing,
+                onModeSelected = handleModeSwitch,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
 
             CameraShutterBar(
-                canCapture = perms.cameraGranted && perms.legacyStorageGranted && imageCapture != null && cameraError == null,
+                cameraMode = cameraMode,
+                canCapture = perms.cameraGranted && perms.legacyStorageGranted && cameraError == null &&
+                    (if (cameraMode == CameraMode.PHOTO) imageCapture != null else videoCapture != null),
                 isCapturing = uiState.isCapturing,
+                isRecording = uiState.isRecording,
                 lastCapturedUri = uiState.lastCapturedUri?.toString(),
+                lastCapturedIsVideo = uiState.lastCapturedIsVideo,
+                uiRotationDegrees = relativeUiRotation,
                 onOpenGallery = onOpenGallery,
-                onShutterClick = takePhotoAction,
-                onFlipCamera = onToggleCameraLens,
-            )
-        }
-    }
-}
-
-@Composable
-private fun TopCameraControlsBar(
-    uiState: GeoLensUiState,
-    zoomRatio: Float,
-    onCycleFlashMode: () -> Unit,
-    onCycleAspectRatio: () -> Unit,
-    onToggleGridLines: () -> Unit,
-    onToggleMiniMapSource: () -> Unit,
-    onOpenSettings: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val isOnlineSatellite = uiState.overlayConfig.miniMapSource == MiniMapSource.GOOGLE_LIVE_SATELLITE
-    val mapAccentColor = if (isOnlineSatellite) SignalEmerald else PrecisionAmber
-
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(
-                color = Color(0x99141619),
-                shape = CircleShape,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-            ) {
-                IconButton(
-                    onClick = onCycleFlashMode,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("flash_button"),
-                ) {
-                    Icon(
-                        imageVector = when (uiState.flashMode) {
-                            CameraFlashMode.AUTO -> Icons.Rounded.FlashAuto
-                            CameraFlashMode.ON -> Icons.Rounded.FlashOn
-                            CameraFlashMode.OFF -> Icons.Rounded.FlashOff
-                        },
-                        contentDescription = stringResource(R.string.cd_flash_button),
-                        tint = if (uiState.flashMode == CameraFlashMode.ON) PrecisionAmber else Color.White,
-                    )
-                }
-            }
-
-            // Aspect ratio selector pill (4:3, 16:9, Full)
-            Surface(
-                color = Color(0x99141619),
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(1.dp, PrecisionAmber.copy(alpha = 0.5f)),
-                modifier = Modifier
-                    .clickable(onClick = onCycleAspectRatio)
-                    .minimumInteractiveComponentSize()
-                    .semantics { contentDescription = "Aspect ratio ${uiState.overlayConfig.aspectRatio.label}" }
-                    .testTag("aspect_ratio_button"),
-            ) {
-                Text(
-                    text = uiState.overlayConfig.aspectRatio.label,
-                    style = TelemetryTextStyle.copy(
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = PrecisionAmber,
-                    ),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                )
-            }
-
-            Surface(
-                color = Color(0x99141619),
-                shape = CircleShape,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-            ) {
-                IconButton(
-                    onClick = onToggleGridLines,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("grid_button"),
-                ) {
-                    Icon(
-                        imageVector = if (uiState.overlayConfig.showGridLines) {
-                            Icons.Rounded.GridOn
-                        } else {
-                            Icons.Rounded.GridOff
-                        },
-                        contentDescription = stringResource(R.string.cd_grid_button),
-                        tint = if (uiState.overlayConfig.showGridLines) PrecisionAmber else Color.White,
-                    )
-                }
-            }
-        }
-
-        // Online / Offline Satellite Map toggle pill
-        Surface(
-            color = Color(0xB3141619),
-            shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(1.dp, mapAccentColor.copy(alpha = 0.7f)),
-            modifier = Modifier
-                .clickable(onClick = onToggleMiniMapSource)
-                .minimumInteractiveComponentSize()
-                .semantics {
-                    contentDescription = if (isOnlineSatellite) {
-                        "Online satellite map active, tap to switch to offline"
+                onShutterClick = {
+                    if (cameraMode == CameraMode.PHOTO) {
+                        takePhotoAction()
                     } else {
-                        "Offline satellite map active, tap to switch to online"
-                    }
-                }
-                .testTag("map_mode_toggle_chip"),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(
-                    imageVector = if (isOnlineSatellite) Icons.Rounded.Public else Icons.Rounded.CloudOff,
-                    contentDescription = null,
-                    tint = mapAccentColor,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text(
-                    text = buildString {
-                        append(if (isOnlineSatellite) "Online Map" else "Offline Map")
-                        if (zoomRatio > 1.05f) {
-                            append(" • ${String.format(java.util.Locale.US, "%.1fx", zoomRatio)}")
-                        }
-                    },
-                    style = TelemetryTextStyle.copy(fontSize = 11.sp, color = Color.White),
-                )
-            }
-        }
-
-        // Overlay studio / settings icon
-        Surface(
-            color = Color(0x99141619),
-            shape = CircleShape,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-        ) {
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("header_settings_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Tune,
-                    contentDescription = stringResource(R.string.cd_settings_button),
-                    tint = Color.White,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CameraShutterBar(
-    canCapture: Boolean,
-    isCapturing: Boolean,
-    lastCapturedUri: String?,
-    onOpenGallery: () -> Unit,
-    onShutterClick: () -> Unit,
-    onFlipCamera: () -> Unit,
-) {
-    val shutterScale by animateFloatAsState(
-        targetValue = if (isCapturing) 0.88f else 1f,
-        label = "shutterScale",
-    )
-    val shutterDesc = stringResource(R.string.cd_shutter_button)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .widthIn(max = 420.dp)
-            .padding(horizontal = 28.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Surface(
-            color = Color(0xB3141619),
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.4f)),
-            modifier = Modifier
-                .size(52.dp)
-                .clickable(onClick = onOpenGallery)
-                .testTag("gallery_button"),
-        ) {
-            if (lastCapturedUri != null) {
-                AsyncImage(
-                    model = lastCapturedUri,
-                    contentDescription = stringResource(R.string.cd_gallery_button),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Icon(
-                        imageVector = Icons.Rounded.PhotoLibrary,
-                        contentDescription = stringResource(R.string.cd_gallery_button),
-                        tint = Color.White,
-                    )
-                }
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .size(76.dp)
-                .scale(shutterScale)
-                .clip(CircleShape)
-                .border(4.dp, Color.White, CircleShape)
-                .padding(6.dp)
-                .clip(CircleShape)
-                .background(if (canCapture) Color.White else Color.White.copy(alpha = 0.35f))
-                .clickable(enabled = canCapture && !isCapturing, onClick = onShutterClick)
-                .semantics { contentDescription = shutterDesc }
-                .testTag("shutter_button"),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (isCapturing) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(28.dp),
-                    color = ObsidianVoid,
-                    strokeWidth = 3.dp,
-                )
-            }
-        }
-
-        Surface(
-            color = Color(0xB3141619),
-            shape = CircleShape,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-            modifier = Modifier.size(52.dp),
-        ) {
-            IconButton(
-                onClick = onFlipCamera,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("flip_camera_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.FlipCameraAndroid,
-                    contentDescription = stringResource(R.string.cd_switch_camera),
-                    tint = Color.White,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CameraPermissionOverlayPrompt(
-    cameraGranted: Boolean,
-    hasLocationPermission: Boolean,
-    legacyStorageGranted: Boolean,
-    cameraError: String?,
-    onRequestPermissions: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        color = Color(0xE014171D),
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, PrecisionAmber.copy(alpha = 0.5f)),
-        modifier = modifier.testTag("permission_rationale_card"),
-    ) {
-        Column(
-            modifier = Modifier.padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.CameraAlt,
-                contentDescription = null,
-                tint = PrecisionAmber,
-                modifier = Modifier.size(34.dp),
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = if (cameraError != null) "Camera Unavailable" else stringResource(R.string.permission_banner_title),
-                style = MaterialTheme.typography.titleLarge,
-                color = Color.White,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            val missingParts = buildList {
-                if (!cameraGranted) add("Camera")
-                if (!hasLocationPermission) add("Location")
-                if (!legacyStorageGranted) add("Storage")
-            }
-            Text(
-                text = cameraError ?: buildString {
-                    append(stringResource(R.string.permission_banner_body))
-                    if (missingParts.isNotEmpty()) {
-                        append(" (Needs: ${missingParts.joinToString(", ")})")
+                        toggleVideoRecordingAction()
                     }
                 },
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFFCBD5E1),
+                onFlipCamera = onToggleCameraLens,
             )
-            if (cameraError == null) {
-                Spacer(modifier = Modifier.height(14.dp))
-                Button(
-                    onClick = onRequestPermissions,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = PrecisionAmber,
-                        contentColor = ObsidianVoid,
-                    ),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("grant_permissions_button"),
-                ) {
-                    Text(stringResource(R.string.permission_grant_action))
-                }
-            }
         }
     }
 }

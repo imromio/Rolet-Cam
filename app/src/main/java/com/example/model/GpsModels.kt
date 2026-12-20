@@ -42,6 +42,16 @@ enum class MiniMapSource(val title: String, val subtitle: String) {
     ),
 }
 
+enum class CameraMode(val label: String) {
+    PHOTO("Photo"),
+    VIDEO("Video"),
+}
+
+enum class MediaType {
+    PHOTO,
+    VIDEO,
+}
+
 enum class FixQuality(val label: String) {
     NONE("No Fix"),
     COARSE("Coarse"),
@@ -84,6 +94,7 @@ data class PermissionStatus(
     val fineLocationGranted: Boolean = false,
     val coarseLocationGranted: Boolean = false,
     val legacyStorageGranted: Boolean = true,
+    val recordAudioGranted: Boolean = false,
     val locationServiceEnabled: Boolean = true,
     val hasRequestedPermissions: Boolean = false,
 ) {
@@ -118,7 +129,13 @@ data class CapturedPhoto(
     val displayName: String,
     val dateTakenMillis: Long,
     val sizeBytes: Long,
-)
+    val mediaType: MediaType = MediaType.PHOTO,
+    val mimeType: String = "image/jpeg",
+    val durationMillis: Long = 0L,
+) {
+    val isVideo: Boolean
+        get() = mediaType == MediaType.VIDEO
+}
 
 data class ExifSummary(
     val latitude: Double?,

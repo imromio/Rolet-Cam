@@ -1,11 +1,20 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,14 +32,18 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,39 +57,57 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.location.CoordinateFormatter
 import com.example.model.CapturedPhoto
 import com.example.model.CoordinateFormat
 import com.example.model.ExifSummary
+import com.example.storage.VideoThumbnailFetcher
+import com.example.ui.components.formatDurationMmSs
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.PrecisionAmber
 import com.example.ui.theme.SlateContainer
 import com.example.ui.theme.SlateOutline
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.TelemetryTextStyle
+import java.util.Locale
+
+private const val MIN_ZOOM = 1f
+private const val MAX_ZOOM = 5f
+private const val DOUBLE_TAP_ZOOM = 2.5f
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GalleryScreen(
     photos: List<CapturedPhoto>,
     onBack: () -> Unit,
-    onOpenInDefaultGallery: (Uri?) -> Unit,
+    onOpenInDefaultGallery: (Uri?, Boolean) -> Unit,
     onLoadExif: suspend (Uri) -> ExifSummary?,
     onDeletePhoto: (Uri) -> Unit,
     modifier: Modifier = Modifier,
@@ -92,7 +123,12 @@ fun GalleryScreen(
     }
 
     LaunchedEffect(selectedPhoto) {
-        exifSummary = selectedPhoto?.let { onLoadExif(it.uri) }
+        val current = selectedPhoto
+        exifSummary = if (current != null && !current.isVideo) {
+            onLoadExif(current.uri)
+        } else {
+            null
+        }
     }
 
     if (selectedPhoto != null) {
@@ -102,12 +138,22 @@ fun GalleryScreen(
                 .fillMaxSize()
                 .background(Color.Black),
         ) {
-            AsyncImage(
-                model = current.uri,
-                contentDescription = current.displayName,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (current.isVideo) {
+                InlineVideoPlayerView(
+                    videoUri = current.uri,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("gallery_video_player"),
+                )
+            } else {
+                ZoomablePhotoView(
+                    imageUri = current.uri,
+                    contentDescription = current.displayName,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("gallery_zoomable_photo"),
+                )
+            }
 
             Row(
                 modifier = Modifier
@@ -134,31 +180,33 @@ fun GalleryScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(color = Color(0xA6141619), shape = RoundedCornerShape(999.dp)) {
                         IconButton(
-                            onClick = { onOpenInDefaultGallery(current.uri) },
+                            onClick = { onOpenInDefaultGallery(current.uri, current.isVideo) },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("open_default_gallery_button"),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.OpenInNew,
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                 contentDescription = stringResource(R.string.open_in_gallery),
                                 tint = Color.White,
                             )
                         }
                     }
 
-                    Surface(color = Color(0xA6141619), shape = RoundedCornerShape(999.dp)) {
-                        IconButton(
-                            onClick = { showExifSheet = true },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("exif_info_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Info,
-                                contentDescription = stringResource(R.string.cd_photo_info),
-                                tint = PrecisionAmber,
-                            )
+                    if (!current.isVideo) {
+                        Surface(color = Color(0xA6141619), shape = RoundedCornerShape(999.dp)) {
+                            IconButton(
+                                onClick = { showExifSheet = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("exif_info_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = stringResource(R.string.cd_photo_info),
+                                    tint = PrecisionAmber,
+                                )
+                            }
                         }
                     }
 
@@ -166,11 +214,12 @@ fun GalleryScreen(
                         IconButton(
                             onClick = {
                                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "image/jpeg"
+                                    type = current.mimeType
                                     putExtra(Intent.EXTRA_STREAM, current.uri)
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
-                                context.startActivity(Intent.createChooser(shareIntent, "Share Rolet Cam Photo"))
+                                val title = if (current.isVideo) "Share Rolet Cam Video" else "Share Rolet Cam Photo"
+                                context.startActivity(Intent.createChooser(shareIntent, title))
                             },
                             modifier = Modifier.minimumInteractiveComponentSize(),
                         ) {
@@ -201,7 +250,7 @@ fun GalleryScreen(
             }
         }
 
-        if (showExifSheet) {
+        if (showExifSheet && !current.isVideo) {
             ModalBottomSheet(
                 onDismissRequest = { showExifSheet = false },
                 containerColor = SlateSurface,
@@ -238,7 +287,7 @@ fun GalleryScreen(
                         ExifRow("Date / Time", summary.dateTimeOriginal ?: "--")
                         ExifRow(
                             "Altitude",
-                            summary.altitudeMeters?.let { String.format(java.util.Locale.US, "%.1f m", it) } ?: "--",
+                            summary.altitudeMeters?.let { String.format(Locale.US, "%.1f m", it) } ?: "--",
                         )
                         ExifRow("Dimensions", "${summary.width} × ${summary.height} px")
                         summary.description?.let { ExifRow("Location Tag", it) }
@@ -257,7 +306,7 @@ fun GalleryScreen(
         containerColor = ObsidianVoid,
         topBar = {
             TopAppBar(
-                title = { Text("Camera Photos (${photos.size})") },
+                title = { Text("Camera Media (${photos.size})") },
                 navigationIcon = {
                     IconButton(
                         onClick = onBack,
@@ -270,12 +319,13 @@ fun GalleryScreen(
                     }
                 },
                 actions = {
+                    val first = photos.firstOrNull()
                     TextButton(
-                        onClick = { onOpenInDefaultGallery(photos.firstOrNull()?.uri) },
+                        onClick = { onOpenInDefaultGallery(first?.uri, first?.isVideo == true) },
                         modifier = Modifier.minimumInteractiveComponentSize(),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.OpenInNew,
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                             contentDescription = null,
                             tint = PrecisionAmber,
                             modifier = Modifier.size(18.dp),
@@ -308,13 +358,13 @@ fun GalleryScreen(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "No geotagged photos yet",
+                        text = "No geotagged photos or videos yet",
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Captured photos save directly to DCIM/Camera.",
+                        text = "Captured media saves directly to DCIM/Camera.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -330,7 +380,7 @@ fun GalleryScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
-                items(photos, key = { it.id }) { photo ->
+                items(photos, key = { "${it.mediaType}_${it.id}" }) { item ->
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, SlateOutline.copy(alpha = 0.5f)),
@@ -338,18 +388,243 @@ fun GalleryScreen(
                         modifier = Modifier
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { selectedPhoto = photo },
+                            .clickable { selectedPhoto = item }
+                            .testTag(if (item.isVideo) "gallery_video_item_${item.id}" else "gallery_photo_item_${item.id}"),
                     ) {
-                        AsyncImage(
-                            model = photo.uri,
-                            contentDescription = photo.displayName,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        if (item.isVideo) {
+                            GalleryVideoGridTile(item = item)
+                        } else {
+                            AsyncImage(
+                                model = item.uri,
+                                contentDescription = item.displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ZoomablePhotoView(
+    imageUri: Uri,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    var scale by remember(imageUri) { mutableFloatStateOf(MIN_ZOOM) }
+    var offset by remember(imageUri) { mutableStateOf(Offset.Zero) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    fun clampOffset(rawOffset: Offset, currentScale: Float): Offset {
+        if (currentScale <= MIN_ZOOM || containerSize.width == 0 || containerSize.height == 0) {
+            return Offset.Zero
+        }
+        val maxX = ((currentScale - 1f) * containerSize.width) / 2f
+        val maxY = ((currentScale - 1f) * containerSize.height) / 2f
+        return Offset(
+            x = rawOffset.x.coerceIn(-maxX, maxX),
+            y = rawOffset.y.coerceIn(-maxY, maxY),
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .clipToBounds()
+            .onSizeChanged { containerSize = it }
+            .pointerInput(imageUri) {
+                detectTapGestures(
+                    onDoubleTap = { tapOffset ->
+                        if (scale > MIN_ZOOM + 0.05f) {
+                            scale = MIN_ZOOM
+                            offset = Offset.Zero
+                        } else {
+                            val targetScale = DOUBLE_TAP_ZOOM
+                            val center = Offset(containerSize.width / 2f, containerSize.height / 2f)
+                            val shifted = (center - tapOffset) * (targetScale - 1f)
+                            scale = targetScale
+                            offset = clampOffset(shifted, targetScale)
+                        }
+                    },
+                )
+            }
+            .pointerInput(imageUri) {
+                detectTransformGestures { centroid, pan, zoom, _ ->
+                    val newScale = (scale * zoom).coerceIn(MIN_ZOOM, MAX_ZOOM)
+                    val ratio = if (scale > 0f) newScale / scale else 1f
+                    val center = Offset(containerSize.width / 2f, containerSize.height / 2f)
+                    val unshifted = (offset + center - centroid) * ratio + centroid - center + pan
+                    scale = newScale
+                    offset = clampOffset(unshifted, newScale)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        AsyncImage(
+            model = imageUri,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                },
+        )
+
+        AnimatedVisibility(
+            visible = scale > 1.05f,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 20.dp),
+        ) {
+            Surface(
+                color = Color(0xCC141619),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, PrecisionAmber.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .clickable {
+                        scale = MIN_ZOOM
+                        offset = Offset.Zero
+                    }
+                    .minimumInteractiveComponentSize()
+                    .testTag("gallery_zoom_reset_pill"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ZoomIn,
+                        contentDescription = stringResource(R.string.cd_reset_zoom),
+                        tint = PrecisionAmber,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "${String.format(Locale.US, "%.1f", scale)}× • Reset",
+                        style = TelemetryTextStyle.copy(color = Color.White, fontSize = 12.sp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryVideoGridTile(item: CapturedPhoto) {
+    val context = LocalContext.current
+    var thumb by remember(item.uri) { mutableStateOf<Bitmap?>(VideoThumbnailFetcher.getCached(item.uri)) }
+
+    LaunchedEffect(item.uri) {
+        if (thumb == null) {
+            thumb = VideoThumbnailFetcher.loadThumbnail(context, item.uri, 320)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (thumb != null) {
+            Image(
+                bitmap = thumb!!.asImageBitmap(),
+                contentDescription = item.displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(SlateContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Videocam,
+                    contentDescription = item.displayName,
+                    tint = Color.White.copy(alpha = 0.65f),
+                    modifier = Modifier.size(32.dp),
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(34.dp)
+                .background(Color(0x99000000), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = stringResource(R.string.cd_play_video),
+                tint = Color.White,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+
+        if (item.durationMillis > 0L) {
+            Surface(
+                color = Color(0xB3000000),
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(5.dp),
+            ) {
+                Text(
+                    text = formatDurationMmSs(item.durationMillis / 1000L),
+                    style = TelemetryTextStyle.copy(color = Color.White, fontSize = 10.sp),
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineVideoPlayerView(
+    videoUri: Uri,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+
+    DisposableEffect(videoUri) {
+        onDispose {
+            runCatching { videoViewRef?.stopPlayback() }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .background(Color.Black)
+            .navigationBarsPadding(),
+        contentAlignment = Alignment.Center,
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                VideoView(ctx).apply {
+                    val controller = MediaController(ctx)
+                    controller.setAnchorView(this)
+                    setMediaController(controller)
+                    setVideoURI(videoUri)
+                    setOnPreparedListener { mp ->
+                        mp.isLooping = false
+                        start()
+                    }
+                    videoViewRef = this
+                }
+            },
+            update = { view ->
+                videoViewRef = view
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 

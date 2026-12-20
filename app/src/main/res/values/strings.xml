@@ -23,4 +23,11 @@
     <string name="cd_photo_info">Photo EXIF metadata</string>
     <string name="cd_aspect_ratio">Cycle camera aspect ratio</string>
     <string name="open_in_gallery">Open in Gallery</string>
+    <string name="mode_photo">Photo</string>
+    <string name="mode_video">Video</string>
+    <string name="cd_record_video">Start recording geotagged video</string>
+    <string name="cd_stop_video">Stop video recording</string>
+    <string name="cd_play_video">Play video</string>
+    <string name="cd_reset_zoom">Reset zoom</string>
+    <string name="video_muted_hint">Audio muted (mic permission off)</string>
 </resources>
