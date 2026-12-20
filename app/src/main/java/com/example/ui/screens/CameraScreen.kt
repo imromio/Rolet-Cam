@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.DynamicRange
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -25,6 +26,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.effects.OverlayEffect
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.ExperimentalPersistentRecording
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.Quality
@@ -125,6 +127,100 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
+private class ActiveCameraSession(
+    val provider: ProcessCameraProvider,
+    val preview: Preview,
+    val cameraMode: CameraMode,
+    val imageCapture: ImageCapture? = null,
+    val videoCapture: VideoCapture<Recorder>? = null,
+    val overlayEffect: OverlayEffect? = null,
+    val overlayThread: HandlerThread? = null,
+    var boundSelector: CameraSelector? = null,
+    var boundUseFront: Boolean = false,
+)
+
+private fun buildVideoQualityCandidates(
+    provider: ProcessCameraProvider,
+    hasBack: Boolean,
+    hasFront: Boolean,
+): List<QualitySelector> {
+    val preferredOrder = listOf(Quality.UHD, Quality.FHD, Quality.HD, Quality.SD)
+    val backQualities = if (hasBack) {
+        runCatching {
+            Recorder.getVideoCapabilities(provider.getCameraInfo(CameraSelector.DEFAULT_BACK_CAMERA))
+                .getSupportedQualities(DynamicRange.SDR)
+        }.getOrDefault(emptyList())
+    } else {
+        emptyList()
+    }
+    val frontQualities = if (hasFront) {
+        runCatching {
+            Recorder.getVideoCapabilities(provider.getCameraInfo(CameraSelector.DEFAULT_FRONT_CAMERA))
+                .getSupportedQualities(DynamicRange.SDR)
+        }.getOrDefault(emptyList())
+    } else {
+        emptyList()
+    }
+
+    // Prefer the highest quality supported by BOTH back and front cameras so mid-recording
+    // lens switches keep the exact same encoder resolution with zero mismatch or dropped frames.
+    val commonQualities = if (hasBack && hasFront && backQualities.isNotEmpty() && frontQualities.isNotEmpty()) {
+        preferredOrder.filter { it in backQualities && it in frontQualities }
+    } else {
+        emptyList()
+    }
+
+    return buildList {
+        if (commonQualities.isNotEmpty()) {
+            val highestCommon = commonQualities.first()
+            add(
+                QualitySelector.fromOrderedList(
+                    commonQualities,
+                    FallbackStrategy.lowerQualityOrHigherThan(highestCommon),
+                ),
+            )
+        }
+        add(
+            QualitySelector.fromOrderedList(
+                preferredOrder,
+                FallbackStrategy.higherQualityOrLowerThan(Quality.FHD),
+            ),
+        )
+        add(QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)))
+        add(QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)))
+    }
+}
+
+private fun bindSessionToSelector(
+    session: ActiveCameraSession,
+    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+    selector: CameraSelector,
+): Camera {
+    session.provider.unbindAll()
+    return if (session.cameraMode == CameraMode.PHOTO) {
+        session.provider.bindToLifecycle(
+            lifecycleOwner,
+            selector,
+            session.preview,
+            requireNotNull(session.imageCapture),
+        )
+    } else {
+        val vidCapture = requireNotNull(session.videoCapture)
+        val effect = session.overlayEffect
+        if (effect != null) {
+            val useCaseGroup = UseCaseGroup.Builder()
+                .addUseCase(session.preview)
+                .addUseCase(vidCapture)
+                .addEffect(effect)
+                .build()
+            session.provider.bindToLifecycle(lifecycleOwner, selector, useCaseGroup)
+        } else {
+            session.provider.bindToLifecycle(lifecycleOwner, selector, session.preview, vidCapture)
+        }
+    }
+}
+
+@OptIn(ExperimentalPersistentRecording::class)
 @Composable
 fun CameraScreen(
     uiState: GeoLensUiState,
@@ -162,9 +258,12 @@ fun CameraScreen(
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
+    var activeSession by remember { mutableStateOf<ActiveCameraSession?>(null) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var isCameraStreaming by remember { mutableStateOf(false) }
+    var isSwitchingCamera by remember { mutableStateOf(false) }
+    var canSwitchCamera by remember { mutableStateOf(false) }
     var zoomRatio by remember { mutableFloatStateOf(1f) }
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
     var showShutterFlash by remember { mutableStateOf(false) }
@@ -298,21 +397,27 @@ fun CameraScreen(
         }
     }
 
+    // Create and keep CameraX use cases (including VideoCapture + OverlayEffect) alive across
+    // front/back camera toggles so persistent video recording continues uninterrupted.
     if (perms.cameraGranted) {
-        DisposableEffect(lifecycleOwner, uiState.useFrontCamera, aspectRatioMode, cameraMode) {
+        DisposableEffect(lifecycleOwner, aspectRatioMode, cameraMode) {
             isCameraStreaming = false
+            var disposed = false
             val providerFuture = ProcessCameraProvider.getInstance(context)
             val executor = ContextCompat.getMainExecutor(context)
-            var activeProvider: ProcessCameraProvider? = null
-            var overlayEffect: OverlayEffect? = null
-            var overlayThread: HandlerThread? = null
+            var createdSession: ActiveCameraSession? = null
 
             providerFuture.addListener(
                 {
+                    if (disposed) return@addListener
                     runCatching {
                         val provider = providerFuture.get()
-                        activeProvider = provider
-                        val selector = if (uiState.useFrontCamera && provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
+                        val hasBack = provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
+                        val hasFront = provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
+                        canSwitchCamera = hasBack && hasFront
+
+                        val targetUseFront = latestUiState.useFrontCamera && hasFront
+                        val selector = if (targetUseFront) {
                             CameraSelector.DEFAULT_FRONT_CAMERA
                         } else {
                             CameraSelector.DEFAULT_BACK_CAMERA
@@ -340,14 +445,16 @@ fun CameraScreen(
 
                         provider.unbindAll()
 
-                        val camera = if (cameraMode == CameraMode.PHOTO) {
+                        val camera: Camera
+                        val session: ActiveCameraSession
+                        if (cameraMode == CameraMode.PHOTO) {
                             val capture = ImageCapture.Builder()
                                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                                 .setJpegQuality(98)
                                 .setResolutionSelector(resolutionSelector)
                                 .setTargetRotation(initialRotation)
                                 .setFlashMode(
-                                    when (uiState.flashMode) {
+                                    when (latestUiState.flashMode) {
                                         CameraFlashMode.AUTO -> ImageCapture.FLASH_MODE_AUTO
                                         CameraFlashMode.ON -> ImageCapture.FLASH_MODE_ON
                                         CameraFlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
@@ -356,11 +463,18 @@ fun CameraScreen(
                                 .build()
                             imageCapture = capture
                             videoCapture = null
-                            provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                            camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                            session = ActiveCameraSession(
+                                provider = provider,
+                                preview = preview,
+                                cameraMode = CameraMode.PHOTO,
+                                imageCapture = capture,
+                                boundSelector = selector,
+                                boundUseFront = targetUseFront,
+                            )
                         } else {
                             imageCapture = null
                             val thread = HandlerThread("RoletCamVideoOverlay").apply { start() }
-                            overlayThread = thread
                             val handler = Handler(thread.looper)
 
                             fun createVideoOverlayEffect(): OverlayEffect = OverlayEffect(
@@ -427,18 +541,15 @@ fun CameraScreen(
                                 }
                             }
 
-                            // Prefer 4K UHD -> 1080p FHD -> 720p HD while keeping the permanent GPS OverlayEffect attached
-                            val qualityCandidates = listOf(
-                                QualitySelector.fromOrderedList(
-                                    listOf(Quality.UHD, Quality.FHD, Quality.HD, Quality.SD),
-                                    FallbackStrategy.higherQualityOrLowerThan(Quality.FHD),
-                                ),
-                                QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)),
-                                QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)),
+                            val qualityCandidates = buildVideoQualityCandidates(
+                                provider = provider,
+                                hasBack = hasBack,
+                                hasFront = hasFront,
                             )
 
                             var boundVideoCamera: Camera? = null
                             var chosenVidCapture: VideoCapture<Recorder>? = null
+                            var chosenEffect: OverlayEffect? = null
                             var lastEffectError: Throwable? = null
 
                             for (qualitySelector in qualityCandidates) {
@@ -459,7 +570,7 @@ fun CameraScreen(
                                     provider.unbindAll()
                                     boundVideoCamera = provider.bindToLifecycle(lifecycleOwner, selector, useCaseGroup)
                                     chosenVidCapture = candidateVidCapture
-                                    overlayEffect = candidateEffect
+                                    chosenEffect = candidateEffect
                                     break
                                 } catch (effectErr: Throwable) {
                                     lastEffectError = effectErr
@@ -470,16 +581,21 @@ fun CameraScreen(
 
                             if (boundVideoCamera != null && chosenVidCapture != null) {
                                 videoCapture = chosenVidCapture
-                                boundVideoCamera
+                                camera = boundVideoCamera
+                                session = ActiveCameraSession(
+                                    provider = provider,
+                                    preview = preview,
+                                    cameraMode = CameraMode.VIDEO,
+                                    videoCapture = chosenVidCapture,
+                                    overlayEffect = chosenEffect,
+                                    overlayThread = thread,
+                                    boundSelector = selector,
+                                    boundUseFront = targetUseFront,
+                                )
                             } else {
                                 Log.w("RoletCamOverlay", "All OverlayEffect tiers failed; binding plain VideoCapture", lastEffectError)
                                 val fallbackRecorder = Recorder.Builder()
-                                    .setQualitySelector(
-                                        QualitySelector.fromOrderedList(
-                                            listOf(Quality.UHD, Quality.FHD, Quality.HD, Quality.SD),
-                                            FallbackStrategy.higherQualityOrLowerThan(Quality.FHD),
-                                        ),
-                                    )
+                                    .setQualitySelector(qualityCandidates.first())
                                     .build()
                                 val fallbackVidCapture = VideoCapture.Builder(fallbackRecorder)
                                     .setTargetRotation(initialRotation)
@@ -487,25 +603,98 @@ fun CameraScreen(
                                     .build()
                                 videoCapture = fallbackVidCapture
                                 provider.unbindAll()
-                                provider.bindToLifecycle(lifecycleOwner, selector, preview, fallbackVidCapture)
+                                camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, fallbackVidCapture)
+                                session = ActiveCameraSession(
+                                    provider = provider,
+                                    preview = preview,
+                                    cameraMode = CameraMode.VIDEO,
+                                    videoCapture = fallbackVidCapture,
+                                    overlayEffect = null,
+                                    overlayThread = thread,
+                                    boundSelector = selector,
+                                    boundUseFront = targetUseFront,
+                                )
                             }
                         }
 
+                        if (disposed) {
+                            runCatching { session.overlayEffect?.close() }
+                            runCatching { session.overlayThread?.quitSafely() }
+                            runCatching { session.provider.unbindAll() }
+                            return@addListener
+                        }
+
+                        createdSession = session
+                        activeSession = session
                         boundCamera = camera
                         zoomRatio = camera.cameraInfo.zoomState.value?.zoomRatio ?: 1f
                         cameraError = null
                     }.onFailure { err ->
-                        cameraError = err.localizedMessage ?: "Camera preview unavailable on this device"
+                        if (!disposed) {
+                            cameraError = err.localizedMessage ?: "Camera preview unavailable on this device"
+                        }
                     }
                 },
                 executor,
             )
 
             onDispose {
+                disposed = true
+                activeSession = null
+                canSwitchCamera = false
                 runCatching { activeRecording?.stop() }
-                runCatching { overlayEffect?.close() }
-                runCatching { overlayThread?.quitSafely() }
-                activeProvider?.unbindAll()
+                activeRecording = null
+                runCatching { createdSession?.overlayEffect?.close() }
+                runCatching { createdSession?.overlayThread?.quitSafely() }
+                runCatching { createdSession?.provider?.unbindAll() }
+            }
+        }
+
+        // Rebind the active camera selector cleanly without tearing down VideoCapture, Recorder,
+        // OverlayEffect, or any active persistent video recording.
+        LaunchedEffect(uiState.useFrontCamera, activeSession) {
+            val session = activeSession ?: return@LaunchedEffect
+            val hasBack = session.provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
+            val hasFront = session.provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
+            val targetUseFront = uiState.useFrontCamera && hasFront
+            val targetSelector = if (targetUseFront) {
+                CameraSelector.DEFAULT_FRONT_CAMERA
+            } else if (hasBack) {
+                CameraSelector.DEFAULT_BACK_CAMERA
+            } else {
+                return@LaunchedEffect
+            }
+
+            if (session.boundSelector == targetSelector) return@LaunchedEffect
+
+            val previousSelector = session.boundSelector
+            val previousUseFront = session.boundUseFront
+            isSwitchingCamera = true
+            focusTapOffset = null
+            try {
+                val camera = bindSessionToSelector(session, lifecycleOwner, targetSelector)
+                session.boundSelector = targetSelector
+                session.boundUseFront = targetUseFront
+                boundCamera = camera
+                zoomRatio = camera.cameraInfo.zoomState.value?.zoomRatio ?: 1f
+                cameraError = null
+            } catch (err: Throwable) {
+                Log.w("RoletCamSwitch", "Failed to switch camera lens; restoring previous camera", err)
+                if (previousSelector != null) {
+                    runCatching {
+                        val restored = bindSessionToSelector(session, lifecycleOwner, previousSelector)
+                        session.boundSelector = previousSelector
+                        session.boundUseFront = previousUseFront
+                        boundCamera = restored
+                        zoomRatio = restored.cameraInfo.zoomState.value?.zoomRatio ?: 1f
+                    }.onFailure { restoreErr ->
+                        cameraError = restoreErr.localizedMessage ?: "Camera preview unavailable after switch"
+                    }
+                } else {
+                    cameraError = err.localizedMessage ?: "Unable to switch camera"
+                }
+            } finally {
+                isSwitchingCamera = false
             }
         }
     }
@@ -564,7 +753,9 @@ fun CameraScreen(
                     val hadGps = latestUiState.locationFix != null
                     val outputOptions = optionsFactory(System.currentTimeMillis())
                     runCatching { shutterSound.play(MediaActionSound.START_VIDEO_RECORDING) }
-                    var pending = vidCapture.output.prepareRecording(context, outputOptions)
+                    var pending = vidCapture.output
+                        .prepareRecording(context, outputOptions)
+                        .asPersistentRecording()
                     if (perms.recordAudioGranted) {
                         pending = pending.withAudioEnabled()
                     }
@@ -961,7 +1152,12 @@ fun CameraScreen(
                             toggleVideoRecordingAction()
                         }
                     },
-                    onFlipCamera = onToggleCameraLens,
+                    canSwitchCamera = perms.cameraGranted && cameraError == null && canSwitchCamera && !isSwitchingCamera,
+                    onFlipCamera = {
+                        if (!isSwitchingCamera && canSwitchCamera) {
+                            onToggleCameraLens()
+                        }
+                    },
                 )
             }
         }

@@ -356,4 +356,30 @@ class ExampleRobolectricTest {
         assertEquals(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, fallbackVideoIntent.data)
         assertEquals("video/*", fallbackVideoIntent.type)
     }
+
+    @Test
+    fun `camera shutter bar keeps flip camera button enabled during active video recording`() {
+        var flipTappedCount = 0
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                com.example.ui.components.CameraShutterBar(
+                    cameraMode = com.example.model.CameraMode.VIDEO,
+                    canCapture = true,
+                    isCapturing = false,
+                    isRecording = true,
+                    lastCapturedUri = null,
+                    lastCapturedIsVideo = false,
+                    uiRotationDegrees = 0f,
+                    onOpenGallery = {},
+                    onShutterClick = {},
+                    onFlipCamera = { flipTappedCount++ },
+                    canSwitchCamera = true,
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("flip_camera_button").assertIsDisplayed().performClick()
+        assertEquals(1, flipTappedCount)
+    }
 }

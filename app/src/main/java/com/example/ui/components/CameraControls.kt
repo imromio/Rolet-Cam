@@ -409,6 +409,7 @@ fun CameraShutterBar(
     onOpenGallery: () -> Unit,
     onShutterClick: () -> Unit,
     onFlipCamera: () -> Unit,
+    canSwitchCamera: Boolean = true,
 ) {
     val context = LocalContext.current
     val shutterScale by animateFloatAsState(
@@ -537,7 +538,7 @@ fun CameraShutterBar(
         ) {
             IconButton(
                 onClick = onFlipCamera,
-                enabled = !isRecording,
+                enabled = canSwitchCamera,
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("flip_camera_button"),
@@ -545,7 +546,7 @@ fun CameraShutterBar(
                 Icon(
                     imageVector = Icons.Rounded.FlipCameraAndroid,
                     contentDescription = stringResource(R.string.cd_switch_camera),
-                    tint = if (isRecording) Color.White.copy(alpha = 0.35f) else Color.White,
+                    tint = if (canSwitchCamera) Color.White else Color.White.copy(alpha = 0.35f),
                     modifier = Modifier.rotate(iconRotation),
                 )
             }
