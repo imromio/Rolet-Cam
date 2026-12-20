@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.PorterDuff
@@ -26,6 +29,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.effects.OverlayEffect
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.AudioStats
 import androidx.camera.video.ExperimentalPersistentRecording
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.MediaStoreOutputOptions
@@ -77,6 +81,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -126,6 +131,19 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
+
+internal fun hasRecordAudioPermission(context: Context): Boolean {
+    return ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.RECORD_AUDIO,
+    ) == PackageManager.PERMISSION_GRANTED
+}
+
+internal fun canStartVideoRecordingWithAudio(
+    hasRecordAudioPermission: Boolean,
+    hasVideoCapture: Boolean,
+    hasOutputFactory: Boolean,
+): Boolean = hasRecordAudioPermission && hasVideoCapture && hasOutputFactory
 
 private class ActiveCameraSession(
     val provider: ProcessCameraProvider,
@@ -239,6 +257,7 @@ fun CameraScreen(
     onClearCaptureMessage: () -> Unit,
     modifier: Modifier = Modifier,
     onRequestAudioPermission: () -> Unit = {},
+    audioPermissionDeniedEvent: Int = 0,
     onCameraModeChange: (CameraMode) -> Unit = {},
     onCreateVideoOutputOptions: ((Long) -> MediaStoreOutputOptions)? = null,
     onRecordingStarted: () -> Unit = {},
@@ -268,6 +287,9 @@ fun CameraScreen(
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
     var showShutterFlash by remember { mutableStateOf(false) }
     var requestedAudioPromptOnce by remember { mutableStateOf(false) }
+    var pendingStartVideoAfterAudioGrant by remember { mutableStateOf(false) }
+    var audioPermissionMessage by remember { mutableStateOf<String?>(null) }
+    var activeAudioState by remember { mutableIntStateOf(AudioStats.AUDIO_STATE_ACTIVE) }
     var cachedVideoSatelliteTile by remember { mutableStateOf<Bitmap?>(null) }
 
     val overlaySnapshotRef = remember { AtomicReference(LiveOverlaySnapshot()) }
@@ -678,6 +700,15 @@ fun CameraScreen(
                 boundCamera = camera
                 zoomRatio = camera.cameraInfo.zoomState.value?.zoomRatio ?: 1f
                 cameraError = null
+                if (activeRecording != null) {
+                    if (hasRecordAudioPermission(context) && activeAudioState == AudioStats.AUDIO_STATE_MUTED) {
+                        runCatching { activeRecording?.mute(false) }
+                    }
+                    Log.i(
+                        "RoletCamAudio",
+                        "Camera switched seamlessly during active recording (useFront=$targetUseFront, audioState=$activeAudioState)",
+                    )
+                }
             } catch (err: Throwable) {
                 Log.w("RoletCamSwitch", "Failed to switch camera lens; restoring previous camera", err)
                 if (previousSelector != null) {
@@ -739,55 +770,113 @@ fun CameraScreen(
         }
 
         @SuppressLint("MissingPermission")
-        val toggleVideoRecordingAction = {
-            val currentRecording = activeRecording
-            if (currentRecording != null) {
-                runCatching { shutterSound.play(MediaActionSound.STOP_VIDEO_RECORDING) }
-                currentRecording.stop()
-                activeRecording = null
-            } else {
-                val vidCapture = videoCapture
-                val optionsFactory = onCreateVideoOutputOptions
-                if (vidCapture != null && optionsFactory != null) {
-                    vidCapture.targetRotation = deviceOrientation.targetSurfaceRotation
-                    val hadGps = latestUiState.locationFix != null
-                    val outputOptions = optionsFactory(System.currentTimeMillis())
-                    runCatching { shutterSound.play(MediaActionSound.START_VIDEO_RECORDING) }
-                    var pending = vidCapture.output
-                        .prepareRecording(context, outputOptions)
-                        .asPersistentRecording()
-                    if (perms.recordAudioGranted) {
-                        pending = pending.withAudioEnabled()
+        val startVideoRecordingWithAudio: () -> Unit = start@{
+            val vidCapture = videoCapture
+            val optionsFactory = onCreateVideoOutputOptions
+            val audioGranted = hasRecordAudioPermission(context)
+            if (!audioGranted) {
+                pendingStartVideoAfterAudioGrant = true
+                audioPermissionMessage = null
+                onRequestAudioPermission()
+                return@start
+            }
+            if (!canStartVideoRecordingWithAudio(audioGranted, vidCapture != null, optionsFactory != null)) {
+                return@start
+            }
+            val safeVidCapture = vidCapture ?: return@start
+            val safeOptionsFactory = optionsFactory ?: return@start
+            safeVidCapture.targetRotation = deviceOrientation.targetSurfaceRotation
+            val hadGps = latestUiState.locationFix != null
+            val outputOptions = safeOptionsFactory(System.currentTimeMillis())
+            activeAudioState = AudioStats.AUDIO_STATE_ACTIVE
+            audioPermissionMessage = null
+            // Prepare with audio explicitly unmuted AND persistent so switching lenses
+            // never tears down or silences the Recorder's active microphone feed.
+            val pending = safeVidCapture.output
+                .prepareRecording(context, outputOptions)
+                .withAudioEnabled(false)
+                .asPersistentRecording()
+            runCatching { shutterSound.play(MediaActionSound.START_VIDEO_RECORDING) }
+            activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+                when (event) {
+                    is VideoRecordEvent.Start -> {
+                        activeAudioState = event.recordingStats.audioStats.audioState
+                        if (activeAudioState == AudioStats.AUDIO_STATE_MUTED) {
+                            runCatching { activeRecording?.mute(false) }
+                        }
+                        onRecordingStarted()
                     }
-                    activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
-                        when (event) {
-                            is VideoRecordEvent.Start -> {
-                                onRecordingStarted()
-                            }
-                            is VideoRecordEvent.Status -> {
-                                val seconds = event.recordingStats.recordedDurationNanos / 1_000_000_000L
-                                onRecordingTick(seconds)
-                            }
-                            is VideoRecordEvent.Finalize -> {
-                                activeRecording = null
-                                if (!event.hasError()) {
-                                    latestOnRecordingSaved(event.outputResults.outputUri, hadGps)
-                                } else {
-                                    latestOnRecordingFailed(
-                                        "Video error: ${event.cause?.localizedMessage ?: "Recording stopped"}",
-                                    )
-                                }
-                            }
+                    is VideoRecordEvent.Status -> {
+                        val nextAudioState = event.recordingStats.audioStats.audioState
+                        if (nextAudioState != activeAudioState) {
+                            Log.i("RoletCamAudio", "Recording audioState changed: $activeAudioState -> $nextAudioState")
+                            activeAudioState = nextAudioState
+                        }
+                        if (nextAudioState == AudioStats.AUDIO_STATE_MUTED && hasRecordAudioPermission(context)) {
+                            runCatching { activeRecording?.mute(false) }
+                        }
+                        val seconds = event.recordingStats.recordedDurationNanos / 1_000_000_000L
+                        onRecordingTick(seconds)
+                    }
+                    is VideoRecordEvent.Finalize -> {
+                        activeRecording = null
+                        activeAudioState = AudioStats.AUDIO_STATE_ACTIVE
+                        if (!event.hasError()) {
+                            latestOnRecordingSaved(event.outputResults.outputUri, hadGps)
+                        } else {
+                            latestOnRecordingFailed(
+                                "Video error: ${event.cause?.localizedMessage ?: "Recording stopped"}",
+                            )
                         }
                     }
                 }
             }
         }
 
+        // Automatically resume the pending recording start the moment RECORD_AUDIO is granted
+        LaunchedEffect(perms.recordAudioGranted, pendingStartVideoAfterAudioGrant) {
+            if (pendingStartVideoAfterAudioGrant &&
+                perms.recordAudioGranted &&
+                hasRecordAudioPermission(context) &&
+                activeRecording == null &&
+                cameraMode == CameraMode.VIDEO
+            ) {
+                pendingStartVideoAfterAudioGrant = false
+                startVideoRecordingWithAudio()
+            }
+        }
+
+        // Show clear feedback if the user denies RECORD_AUDIO when trying to start video recording
+        LaunchedEffect(audioPermissionDeniedEvent) {
+            if (audioPermissionDeniedEvent > 0 && pendingStartVideoAfterAudioGrant) {
+                pendingStartVideoAfterAudioGrant = false
+                audioPermissionMessage = context.getString(R.string.video_audio_permission_required)
+            }
+        }
+
+        LaunchedEffect(audioPermissionMessage) {
+            if (audioPermissionMessage != null) {
+                delay(4200L)
+                audioPermissionMessage = null
+            }
+        }
+
+        val toggleVideoRecordingAction = {
+            val currentRecording = activeRecording
+            if (currentRecording != null) {
+                runCatching { shutterSound.play(MediaActionSound.STOP_VIDEO_RECORDING) }
+                currentRecording.stop()
+                activeRecording = null
+                activeAudioState = AudioStats.AUDIO_STATE_ACTIVE
+            } else {
+                startVideoRecordingWithAudio()
+            }
+        }
+
         val handleModeSwitch: (CameraMode) -> Unit = { newMode ->
             if (!uiState.isRecording && newMode != cameraMode) {
                 onCameraModeChange(newMode)
-                if (newMode == CameraMode.VIDEO && !perms.recordAudioGranted && !requestedAudioPromptOnce) {
+                if (newMode == CameraMode.VIDEO && !hasRecordAudioPermission(context) && !requestedAudioPromptOnce) {
                     requestedAudioPromptOnce = true
                     onRequestAudioPermission()
                 }
@@ -981,9 +1070,62 @@ fun CameraScreen(
         ) {
             RecordingTimerPill(
                 durationSeconds = uiState.recordingDurationSeconds,
-                isAudioMuted = !perms.recordAudioGranted,
+                isAudioMuted = !perms.recordAudioGranted ||
+                    activeAudioState == AudioStats.AUDIO_STATE_DISABLED ||
+                    activeAudioState == AudioStats.AUDIO_STATE_MUTED ||
+                    activeAudioState == AudioStats.AUDIO_STATE_SOURCE_SILENCED ||
+                    activeAudioState == AudioStats.AUDIO_STATE_SOURCE_ERROR ||
+                    activeAudioState == AudioStats.AUDIO_STATE_ENCODER_ERROR,
                 uiRotationDegrees = relativeUiRotation,
             )
+        }
+
+        // Microphone permission required pill when video recording was blocked awaiting RECORD_AUDIO
+        AnimatedVisibility(
+            visible = audioPermissionMessage != null && !uiState.isRecording,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 64.dp),
+        ) {
+            Surface(
+                color = Color(0xE6141619),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, PrecisionAmber.copy(alpha = 0.85f)),
+                modifier = Modifier.testTag("audio_permission_required_pill"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = audioPermissionMessage.orEmpty(),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                    )
+                    Surface(
+                        color = PrecisionAmber,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .clickable {
+                                audioPermissionMessage = null
+                                pendingStartVideoAfterAudioGrant = true
+                                onRequestAudioPermission()
+                            }
+                            .testTag("allow_mic_pill_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_allow_mic),
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                            color = ObsidianVoid,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
         }
 
         // Centered permission / camera error prompt (single Enable Camera & GPS button)

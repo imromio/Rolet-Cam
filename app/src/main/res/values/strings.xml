@@ -30,4 +30,6 @@
     <string name="cd_play_video">Play video</string>
     <string name="cd_reset_zoom">Reset zoom</string>
     <string name="video_muted_hint">Audio muted (mic permission off)</string>
+    <string name="video_audio_permission_required">Allow microphone access to record video with audio</string>
+    <string name="action_allow_mic">Allow Mic</string>
 </resources>

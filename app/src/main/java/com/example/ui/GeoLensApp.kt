@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -143,10 +144,15 @@ fun GeoLensApp(viewModel: MainViewModel) {
         viewModel.refreshPermissionStatus(context)
     }
 
+    var audioPermissionDeniedEvent by remember { mutableIntStateOf(0) }
+
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) {
+    ) { granted ->
         viewModel.refreshPermissionStatus(context)
+        if (!granted) {
+            audioPermissionDeniedEvent++
+        }
     }
 
     val requestAudioPermission = {
@@ -218,6 +224,7 @@ fun GeoLensApp(viewModel: MainViewModel) {
                     uiState = uiState,
                     onRequestPermissions = requestCorePermissions,
                     onRequestAudioPermission = requestAudioPermission,
+                    audioPermissionDeniedEvent = audioPermissionDeniedEvent,
                     onOpenLocationSettings = openLocationSettings,
                     onCycleFlashMode = viewModel::cycleFlashMode,
                     onCycleAspectRatio = viewModel::cycleAspectRatio,

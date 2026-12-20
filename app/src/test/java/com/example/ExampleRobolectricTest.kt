@@ -382,4 +382,29 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("flip_camera_button").assertIsDisplayed().performClick()
         assertEquals(1, flipTappedCount)
     }
+
+    @Test
+    fun `video recording gate requires explicit RECORD_AUDIO permission before starting`() {
+        org.junit.Assert.assertFalse(
+            com.example.ui.screens.canStartVideoRecordingWithAudio(
+                hasRecordAudioPermission = false,
+                hasVideoCapture = true,
+                hasOutputFactory = true,
+            ),
+        )
+        org.junit.Assert.assertFalse(
+            com.example.ui.screens.canStartVideoRecordingWithAudio(
+                hasRecordAudioPermission = true,
+                hasVideoCapture = false,
+                hasOutputFactory = true,
+            ),
+        )
+        org.junit.Assert.assertTrue(
+            com.example.ui.screens.canStartVideoRecordingWithAudio(
+                hasRecordAudioPermission = true,
+                hasVideoCapture = true,
+                hasOutputFactory = true,
+            ),
+        )
+    }
 }
