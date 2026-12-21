@@ -171,13 +171,16 @@ fun GeoLensApp(viewModel: MainViewModel) {
         permissionLauncher.launch(perms.toTypedArray())
     }
 
-    LaunchedEffect(Unit) {
-        viewModel.refreshPermissionStatus(context)
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        viewModel.onAppForegrounded(context)
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshPermissionStatus(context)
-        viewModel.refreshGallery()
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        viewModel.onAppBackgrounded()
     }
 
     val openLocationSettings = {

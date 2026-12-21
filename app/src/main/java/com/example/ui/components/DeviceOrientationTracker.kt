@@ -9,6 +9,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 /**
  * Pure orientation state describing how the physical phone is currently held.
@@ -104,8 +107,9 @@ fun computeRelativeUiRotation(
 @Composable
 fun rememberDeviceOrientationState(context: Context): DeviceOrientationState {
     var targetRotation by remember { mutableIntStateOf(Surface.ROTATION_0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    DisposableEffect(context) {
+    DisposableEffect(context, lifecycleOwner) {
         val listener = object : OrientationEventListener(context) {
             override fun onOrientationChanged(orientation: Int) {
                 val next = sensorDegreesToSurfaceRotation(orientation, targetRotation)
@@ -114,10 +118,21 @@ fun rememberDeviceOrientationState(context: Context): DeviceOrientationState {
                 }
             }
         }
-        if (listener.canDetectOrientation()) {
+        val canDetect = listener.canDetectOrientation()
+        if (canDetect && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             listener.enable()
         }
+        val observer = LifecycleEventObserver { _, event ->
+            if (!canDetect) return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_START -> listener.enable()
+                Lifecycle.Event.ON_STOP -> listener.disable()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             listener.disable()
         }
     }

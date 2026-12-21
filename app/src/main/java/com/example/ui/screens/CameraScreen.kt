@@ -102,6 +102,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
@@ -348,8 +350,16 @@ fun CameraScreen(
             runCatching { load(MediaActionSound.STOP_VIDEO_RECORDING) }
         }
     }
-    DisposableEffect(Unit) {
+    DisposableEffect(lifecycleOwner) {
+        val stopOnBackgroundObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && activeRecording != null) {
+                runCatching { activeRecording?.stop() }
+                activeRecording = null
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(stopOnBackgroundObserver)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(stopOnBackgroundObserver)
             runCatching { activeRecording?.stop() }
             runCatching { shutterSound.release() }
         }

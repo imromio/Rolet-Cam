@@ -23,8 +23,8 @@ object SatelliteTileFetcher {
     private const val TILE_SIZE = 256
     private const val DEFAULT_ZOOM = 17
 
-    private val rawTileCache = object : LruCache<String, Bitmap>(32) {}
-    private val centeredCropCache = object : LruCache<String, Bitmap>(16) {}
+    private val rawTileCache = object : LruCache<String, Bitmap>(16) {}
+    private val centeredCropCache = object : LruCache<String, Bitmap>(8) {}
 
     fun getCachedCenteredBitmap(
         latitude: Double,

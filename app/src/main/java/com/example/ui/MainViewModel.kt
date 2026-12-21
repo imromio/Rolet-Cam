@@ -77,7 +77,10 @@ class MainViewModel(
     private val photosFlow = MutableStateFlow<List<CapturedPhoto>>(emptyList())
 
     private var locationJob: Job? = null
+    private var compassJob: Job? = null
+    private var clockJob: Job? = null
     private var geocodeJob: Job? = null
+    private var isAppInForeground: Boolean = false
 
     private data class CameraControlState(
         val flashMode: CameraFlashMode = CameraFlashMode.AUTO,
@@ -141,24 +144,50 @@ class MainViewModel(
 
     init {
         viewModelScope.launch {
-            compassSensorManager.observeCompass().collect { state ->
-                compassFlow.value = state
-            }
-        }
-        viewModelScope.launch {
             preferencesRepository.hasRequestedPermissionsFlow.collect { requested ->
                 permissionFlow.value = permissionFlow.value.copy(hasRequestedPermissions = requested)
             }
         }
-        viewModelScope.launch {
-            while (true) {
-                val now = System.currentTimeMillis()
-                clockFlow.value = now
-                val delayToNextMinute = (60_000L - (now % 60_000L)).coerceIn(1_000L, 60_000L)
-                delay(delayToNextMinute)
+        refreshGallery()
+    }
+
+    fun onAppForegrounded(context: Context) {
+        isAppInForeground = true
+        if (compassJob == null) {
+            compassJob = viewModelScope.launch {
+                compassSensorManager.observeCompass().collect { state ->
+                    compassFlow.value = state
+                }
             }
         }
+        if (clockJob == null) {
+            clockJob = viewModelScope.launch {
+                while (true) {
+                    val now = System.currentTimeMillis()
+                    clockFlow.value = now
+                    val delayToNextMinute = (60_000L - (now % 60_000L)).coerceIn(1_000L, 60_000L)
+                    delay(delayToNextMinute)
+                }
+            }
+        }
+        refreshPermissionStatus(context)
         refreshGallery()
+    }
+
+    fun onAppBackgrounded() {
+        isAppInForeground = false
+        compassJob?.cancel()
+        compassJob = null
+        clockJob?.cancel()
+        clockJob = null
+        geocodeJob?.cancel()
+        geocodeJob = null
+        stopLocationUpdates()
+    }
+
+    override fun onCleared() {
+        onAppBackgrounded()
+        super.onCleared()
     }
 
     fun refreshPermissionStatus(context: Context) {
@@ -204,7 +233,7 @@ class MainViewModel(
                 previous.fineLocationGranted != updated.fineLocationGranted ||
                 previous.locationServiceEnabled != updated.locationServiceEnabled
 
-        if (updated.hasAnyLocationPermission && updated.locationServiceEnabled) {
+        if (isAppInForeground && updated.hasAnyLocationPermission && updated.locationServiceEnabled) {
             if (locationJob == null || locationAccessChanged) {
                 startLocationUpdates(fineGranted = updated.fineLocationGranted)
             }
@@ -216,13 +245,6 @@ class MainViewModel(
     fun markPermissionsRequested() {
         viewModelScope.launch {
             preferencesRepository.markPermissionsRequested()
-        }
-    }
-
-    fun forceRestartLocationUpdates() {
-        val perms = permissionFlow.value
-        if (perms.hasAnyLocationPermission && perms.locationServiceEnabled) {
-            startLocationUpdates(fineGranted = perms.fineLocationGranted)
         }
     }
 

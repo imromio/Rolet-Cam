@@ -36,6 +36,8 @@ class CompassSensorManager(context: Context) {
         var hasGravity = false
         var hasGeomagnetic = false
         var smoothedAzimuth = 0f
+        var lastEmittedAzimuth = -1f
+        var lastEmittedCardinal = ""
         var initialized = false
 
         fun emitAzimuth(rawDegrees: Float) {
@@ -46,10 +48,18 @@ class CompassSensorManager(context: Context) {
             } else {
                 smoothCircularAngle(current = smoothedAzimuth, target = normalized, alpha = 0.18f)
             }
+            val cardinal = CoordinateFormatter.toCardinalDirection(smoothedAzimuth)
+            val delta = kotlin.math.abs(smoothedAzimuth - lastEmittedAzimuth)
+            val circularDelta = if (delta > 180f) 360f - delta else delta
+            if (lastEmittedAzimuth >= 0f && circularDelta < 0.4f && cardinal == lastEmittedCardinal) {
+                return
+            }
+            lastEmittedAzimuth = smoothedAzimuth
+            lastEmittedCardinal = cardinal
             trySend(
                 CompassState(
                     azimuthDegrees = smoothedAzimuth,
-                    cardinalDirection = CoordinateFormatter.toCardinalDirection(smoothedAzimuth),
+                    cardinalDirection = cardinal,
                     isSensorAvailable = true,
                 )
             )
